@@ -6,6 +6,7 @@ import {
   type BadgeShape,
   type IconMode,
   type ImageFitMode,
+  type LanguageSetting,
 } from "./types.ts";
 import { isWindowsPlatform } from "./win-taskbar.ts";
 
@@ -14,24 +15,6 @@ interface ModeCardOption {
   title: string;
   desc: string;
 }
-
-const MODE_OPTIONS: readonly ModeCardOption[] = [
-  {
-    mode: "auto-badge",
-    title: "Auto badge",
-    desc: "Clean monogram or emoji icon generated automatically.",
-  },
-  {
-    mode: "custom-image",
-    title: "Custom image",
-    desc: "Use any .ico, .png, .jpg, .webp, or .svg file.",
-  },
-  {
-    mode: "obsidian-default",
-    title: "Obsidian default",
-    desc: "Split taskbar group only, keeping the standard icon.",
-  },
-];
 
 export class TaskbarVaultsSettingTab extends PluginSettingTab {
   plugin: TaskbarVaultsPlugin;
@@ -79,29 +62,50 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     containerEl.empty();
     this.plugin.registerAuxiliaryWindow(containerEl.win);
 
+    const t = this.plugin.t();
+
     const header = containerEl.createDiv({ cls: "tv-header" });
     const headerLeft = header.createDiv({ cls: "tv-header-left" });
     headerLeft.createEl("h2", { cls: "tv-header-title", text: this.plugin.manifest.name });
     headerLeft.createSpan({
       cls: "tv-version-badge",
       text: `v${this.plugin.manifest.version}`,
-      attr: { title: `Installed version ${this.plugin.manifest.version} (min Obsidian ${this.plugin.manifest.minAppVersion})` },
+      attr: { title: t.versionTooltip(this.plugin.manifest.version, this.plugin.manifest.minAppVersion) },
+    });
+
+    const langSelect = header.createEl("select", {
+      cls: "dropdown tv-lang-select",
+      attr: { "aria-label": t.languageAriaLabel },
+    });
+    const langOptions: Array<{ value: LanguageSetting; label: string }> = [
+      { value: "auto", label: t.languageAuto },
+      { value: "en", label: t.languageEn },
+      { value: "zh-Hans", label: t.languageZhHans },
+      { value: "zh-Hant", label: t.languageZhHant },
+    ];
+    for (const opt of langOptions) {
+      langSelect.createEl("option", { value: opt.value, text: opt.label });
+    }
+    langSelect.value = this.plugin.settings.language;
+    langSelect.addEventListener("change", () => {
+      this.plugin.settings.language = langSelect.value as LanguageSetting;
+      void this.plugin.saveSettings().then(() => {
+        this.display();
+      });
     });
 
     if (!isWindowsPlatform()) {
       const banner = containerEl.createDiv({ cls: "tv-platform-banner" });
-      banner.createEl("strong", { text: "Windows only: " });
-      banner.appendText(
-        `Taskbar Vaults relies on Windows AppUserModelID APIs and stays inactive on ${process.platform}. Your settings remain safely stored if you sync this vault to a Windows PC.`,
-      );
+      banner.createEl("strong", { text: t.platformBannerTitle });
+      banner.appendText(t.platformBannerBody(process.platform));
     }
 
     const previewSlot = containerEl.createDiv({ cls: "tv-preview-slot" });
     this.renderPreviewCard(previewSlot);
 
     new Setting(containerEl)
-      .setName("Enable taskbar separation")
-      .setDesc("Give this vault its own Windows taskbar group and relaunch shortcut.")
+      .setName(t.enableName)
+      .setDesc(t.enableDesc)
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.enabled).onChange(async (value) => {
           this.plugin.settings.enabled = value;
@@ -112,8 +116,8 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Group pop-out windows")
-      .setDesc("Keep detached tab windows from this vault under the same taskbar icon.")
+      .setName(t.popoutsName)
+      .setDesc(t.popoutsDesc)
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.applyToPopouts).onChange(async (value) => {
           this.plugin.settings.applyToPopouts = value;
@@ -123,7 +127,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
         }),
       );
 
-    new Setting(containerEl).setName("Taskbar icon").setHeading();
+    new Setting(containerEl).setName(t.sectionIconHeading).setHeading();
     this.renderModeCards(containerEl);
 
     if (this.plugin.settings.iconMode === "auto-badge") {
@@ -132,11 +136,11 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       this.renderCustomImageSection(containerEl);
     }
 
-    new Setting(containerEl).setName("Label and pinning").setHeading();
+    new Setting(containerEl).setName(t.sectionLabelHeading).setHeading();
 
     new Setting(containerEl)
-      .setName("Taskbar display name")
-      .setDesc("Label shown on the taskbar tooltip and pinned shortcut. Leave empty to use the vault name.")
+      .setName(t.displayNameName)
+      .setDesc(t.displayNameDesc)
       .addText((text) =>
         text
           .setPlaceholder(this.app.vault.getName())
@@ -148,16 +152,14 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       );
 
     const tipBox = containerEl.createDiv({ cls: "tv-tip-box" });
-    tipBox.createEl("strong", { text: "Pinning tip: " });
-    tipBox.appendText(
-      "Right-click this vault's icon on the Windows taskbar and select \"Pin to taskbar\". Clicking it later opens this exact vault directly. If you change the icon after pinning, unpin and pin it again so Windows refreshes its shortcut cache.",
-    );
+    tipBox.createEl("strong", { text: t.pinningTipTitle });
+    tipBox.appendText(t.pinningTipBody);
 
     new Setting(containerEl)
-      .setName("Reset settings")
-      .setDesc("Restore the default auto-generated badge and taskbar preferences for this vault.")
+      .setName(t.resetName)
+      .setDesc(t.resetDesc)
       .addButton((btn) =>
-        btn.setButtonText("Reset defaults").onClick(async () => {
+        btn.setButtonText(t.btnResetDefaults).onClick(async () => {
           await this.plugin.resetToDefaults();
           this.display();
         }),
@@ -167,6 +169,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
   }
 
   private renderPreviewCard(containerEl: HTMLElement): void {
+    const t = this.plugin.t();
     const diag = this.plugin.getDiagnostics();
     const card = containerEl.createDiv({ cls: "tv-preview-card" });
 
@@ -181,7 +184,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       cls: "tv-icon-tile",
       attr: {
         type: "button",
-        title: "Click or drop an image (.ico, .png, .jpg, .webp, .svg) to change icon",
+        title: t.iconTileTooltip,
       },
     });
 
@@ -191,12 +194,12 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
         attr: { src: previewUrl, alt: "Vault taskbar icon preview" },
       });
     } else if (this.plugin.settings.iconMode === "obsidian-default") {
-      iconTile.createDiv({ cls: "tv-icon-tile-placeholder", text: "Obsidian" });
+      iconTile.createDiv({ cls: "tv-icon-tile-placeholder", text: t.iconPlaceholderObsidian });
     } else {
-      iconTile.createDiv({ cls: "tv-icon-tile-placeholder", text: "No icon" });
+      iconTile.createDiv({ cls: "tv-icon-tile-placeholder", text: t.iconPlaceholderNone });
     }
 
-    iconTile.createDiv({ cls: "tv-icon-tile-overlay", text: "Change" });
+    iconTile.createDiv({ cls: "tv-icon-tile-overlay", text: t.iconTileChange });
 
     iconTile.addEventListener("click", () => {
       this.plugin.promptAndImportIconFile(() => this.display(), this.containerEl.doc);
@@ -218,7 +221,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
         .then(() => this.display())
         .catch((err) => {
           const msg = err instanceof Error ? err.message : String(err);
-          new Notice(`Taskbar Vaults: ${msg}`);
+          new Notice(this.plugin.t().noticeError(msg));
         });
     });
 
@@ -231,19 +234,19 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     const label = status.createSpan();
     if (!diag.supported) {
       dot.addClass("is-muted");
-      label.setText("Windows only");
+      label.setText(t.statusWindowsOnly);
     } else if (!this.plugin.settings.enabled) {
       dot.addClass("is-muted");
-      label.setText("Disabled");
+      label.setText(t.statusDisabled);
     } else if (diag.lastError) {
       dot.addClass("is-error");
-      label.setText("Error");
+      label.setText(t.statusError);
     } else if (diag.applied) {
       dot.addClass("is-active");
-      label.setText(`Active · ${diag.appliedWindowCount} win`);
+      label.setText(t.statusActive(diag.appliedWindowCount));
     } else {
       dot.addClass("is-muted");
-      label.setText("Pending");
+      label.setText(t.statusPending);
     }
 
     meta.createDiv({ cls: "tv-preview-sub", text: diag.appId });
@@ -251,7 +254,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     const actions = card.createDiv({ cls: "tv-preview-actions" });
     const uploadBtn = actions.createEl("button", {
       cls: "mod-cta",
-      text: "Upload image",
+      text: t.btnUploadImage,
       attr: { type: "button" },
     });
     uploadBtn.addEventListener("click", () => {
@@ -259,7 +262,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     });
 
     const reapplyBtn = actions.createEl("button", {
-      text: "Re-apply",
+      text: t.btnReapply,
       attr: { type: "button" },
     });
     reapplyBtn.addEventListener("click", () => {
@@ -272,9 +275,16 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
   }
 
   private renderModeCards(containerEl: HTMLElement): void {
+    const t = this.plugin.t();
+    const modeOptions: readonly ModeCardOption[] = [
+      { mode: "auto-badge", title: t.modeAutoTitle, desc: t.modeAutoDesc },
+      { mode: "custom-image", title: t.modeCustomTitle, desc: t.modeCustomDesc },
+      { mode: "obsidian-default", title: t.modeDefaultTitle, desc: t.modeDefaultDesc },
+    ];
+
     const grid = containerEl.createDiv({ cls: "tv-mode-grid" });
 
-    for (const opt of MODE_OPTIONS) {
+    for (const opt of modeOptions) {
       const btn = grid.createEl("button", {
         cls: "tv-mode-card",
         attr: { type: "button" },
@@ -302,14 +312,15 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
   }
 
   private renderAutoBadgeSection(containerEl: HTMLElement): void {
+    const t = this.plugin.t();
     const identity = this.plugin.getVaultIdentity();
     const defaultText = deriveDefaultBadgeText(this.app.vault.getName());
     const defaultColor = deriveDefaultBadgeColor(identity.hash8);
     const currentBg = (this.plugin.settings.badgeBgColor || defaultColor.bg).toLowerCase();
 
     new Setting(containerEl)
-      .setName("Badge text")
-      .setDesc("1–2 letters, a CJK character, or a single emoji. Leave empty to derive automatically.")
+      .setName(t.badgeTextName)
+      .setDesc(t.badgeTextDesc)
       .addText((text) =>
         text
           .setPlaceholder(defaultText)
@@ -321,8 +332,8 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       );
 
     const colorSetting = new Setting(containerEl)
-      .setName("Badge background color")
-      .setDesc("Pick a preset swatch or choose any custom color.");
+      .setName(t.badgeBgName)
+      .setDesc(t.badgeBgDesc);
 
     const swatchRow = colorSetting.controlEl.createDiv({ cls: "tv-swatch-row" });
     for (const preset of BADGE_COLOR_PRESETS) {
@@ -360,8 +371,8 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     );
 
     new Setting(containerEl)
-      .setName("Badge text color")
-      .setDesc("Foreground color for the badge label.")
+      .setName(t.badgeFgName)
+      .setDesc(t.badgeFgDesc)
       .addColorPicker((picker) =>
         picker
           .setValue(this.plugin.settings.badgeFgColor || "#ffffff")
@@ -372,12 +383,12 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Badge shape")
-      .setDesc("Choose between a rounded square or circular badge.")
+      .setName(t.badgeShapeName)
+      .setDesc(t.badgeShapeDesc)
       .addDropdown((dd) =>
         dd
-          .addOption("rounded", "Rounded square")
-          .addOption("circle", "Circle")
+          .addOption("rounded", t.shapeRounded)
+          .addOption("circle", t.shapeCircle)
           .setValue(this.plugin.settings.badgeShape)
           .onChange(async (value) => {
             this.plugin.settings.badgeShape = value as BadgeShape;
@@ -393,25 +404,24 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
   }
 
   private renderCustomImageSection(containerEl: HTMLElement): void {
+    const t = this.plugin.t();
     const dropzone = containerEl.createDiv({ cls: "tv-dropzone" });
     const hasCustom = this.plugin.hasCustomIconStored();
     const currentFile = this.plugin.settings.customIconSourceName;
 
     dropzone.createDiv({
       cls: "tv-dropzone-title",
-      text: hasCustom && currentFile
-        ? `Current icon: ${currentFile}`
-        : "Drag & drop an image here, or choose a file",
+      text: hasCustom && currentFile ? t.dropzoneCurrent(currentFile) : t.dropzoneEmpty,
     });
     dropzone.createDiv({
       cls: "tv-dropzone-sub",
-      text: "Supports .ico, .png, .jpg, .webp, and .svg. Saved inside this vault's plugin folder so pinned icons never break.",
+      text: t.dropzoneSub,
     });
 
     const btnRow = dropzone.createDiv({ cls: "tv-dropzone-actions" });
     const chooseBtn = btnRow.createEl("button", {
       cls: "mod-cta",
-      text: hasCustom && currentFile ? "Replace image..." : "Choose image...",
+      text: hasCustom && currentFile ? t.btnReplaceImage : t.btnChooseImage,
       attr: { type: "button" },
     });
     chooseBtn.addEventListener("click", (evt) => {
@@ -421,7 +431,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
     if (hasCustom) {
       const removeBtn = btnRow.createEl("button", {
-        text: "Remove custom image",
+        text: t.btnRemoveCustom,
         attr: { type: "button" },
       });
       removeBtn.addEventListener("click", (evt) => {
@@ -455,7 +465,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
         .then(() => this.display())
         .catch((err) => {
           const msg = err instanceof Error ? err.message : String(err);
-          new Notice(`Taskbar Vaults: ${msg}`);
+          new Notice(this.plugin.t().noticeError(msg));
         });
     });
 
@@ -464,12 +474,12 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
     if (isRasterCustom) {
       new Setting(containerEl)
-        .setName("Image framing")
-        .setDesc("How non-square images are fitted into the square .ico icon.")
+        .setName(t.imageFitName)
+        .setDesc(t.imageFitDesc)
         .addDropdown((dd) =>
           dd
-            .addOption("contain", "Fit inside (keep full image)")
-            .addOption("cover", "Fill square (crop edges)")
+            .addOption("contain", t.fitContain)
+            .addOption("cover", t.fitCover)
             .setValue(this.plugin.settings.customImageFit)
             .onChange(async (value) => {
               this.plugin.settings.customImageFit = value as ImageFitMode;
@@ -486,9 +496,10 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
   }
 
   private renderDiagnostics(containerEl: HTMLElement): void {
+    const t = this.plugin.t();
     const diag = this.plugin.getDiagnostics();
     const details = containerEl.createEl("details", { cls: "tv-diagnostics" });
-    details.createEl("summary", { text: "Diagnostics & Win32 properties" });
+    details.createEl("summary", { text: t.diagSummary });
 
     const lines = [
       `Plugin Version:   v${diag.pluginVersion}`,
@@ -505,10 +516,10 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
     details.createEl("pre", { cls: "tv-diagnostics-pre", text: report });
 
-    const copyBtn = details.createEl("button", { text: "Copy diagnostics" });
+    const copyBtn = details.createEl("button", { text: t.btnCopyDiag });
     copyBtn.addEventListener("click", () => {
       void navigator.clipboard.writeText(report).then(() => {
-        new Notice("Diagnostics copied to clipboard.");
+        new Notice(this.plugin.t().noticeDiagCopied);
       });
     });
   }

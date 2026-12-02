@@ -14,6 +14,11 @@ import {
   icoBufferToPreviewDataUrl,
   isValidIcoBuffer,
 } from "../src/icon-codec.ts";
+import {
+  MESSAGES_BY_LOCALE,
+  getMessages,
+  resolveLocale,
+} from "../src/i18n.ts";
 
 const SYNTHETIC_EXEC = "C:\\Program Files\\Obsidian\\Obsidian.exe";
 
@@ -138,4 +143,36 @@ test("isValidIcoBuffer rejects invalid or truncated buffers", () => {
   view.setUint32(6 + 8, 100, true);
   view.setUint32(6 + 12, 22, true);
   assert.equal(isValidIcoBuffer(bad), false);
+});
+
+test("resolveLocale handles explicit overrides and Obsidian language codes", () => {
+  assert.equal(resolveLocale("en", "zh-TW"), "en");
+  assert.equal(resolveLocale("zh-Hans", "en-US"), "zh-Hans");
+  assert.equal(resolveLocale("zh-Hant", "zh-CN"), "zh-Hant");
+
+  assert.equal(resolveLocale("auto", "zh-TW"), "zh-Hant");
+  assert.equal(resolveLocale("auto", "zh-HK"), "zh-Hant");
+  assert.equal(resolveLocale("auto", "zh-Hant"), "zh-Hant");
+  assert.equal(resolveLocale("auto", "zh_MO"), "zh-Hant");
+
+  assert.equal(resolveLocale("auto", "zh"), "zh-Hans");
+  assert.equal(resolveLocale("auto", "zh-CN"), "zh-Hans");
+  assert.equal(resolveLocale("auto", "zh-Hans"), "zh-Hans");
+  assert.equal(resolveLocale("auto", "zh-SG"), "zh-Hans");
+
+  assert.equal(resolveLocale("auto", "en"), "en");
+  assert.equal(resolveLocale("auto", "ja-JP"), "en");
+});
+
+test("all locale dictionaries define identical message keys", () => {
+  const enKeys = Object.keys(MESSAGES_BY_LOCALE.en).sort();
+  const hansKeys = Object.keys(MESSAGES_BY_LOCALE["zh-Hans"]).sort();
+  const hantKeys = Object.keys(MESSAGES_BY_LOCALE["zh-Hant"]).sort();
+
+  assert.deepEqual(hansKeys, enKeys);
+  assert.deepEqual(hantKeys, enKeys);
+
+  assert.equal(getMessages("zh-Hans").btnUploadImage, "上传图片");
+  assert.equal(getMessages("zh-Hant").btnUploadImage, "上傳圖片");
+  assert.equal(getMessages("en").btnUploadImage, "Upload image");
 });

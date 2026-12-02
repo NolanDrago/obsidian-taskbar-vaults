@@ -15,5 +15,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - **Obsidian default**: split taskbar group while keeping the standard Obsidian icon.
 - Pop-out window grouping toggle so detached tabs inherit their vault's taskbar group and icon.
 - Live dual-size icon preview (64px + 24px taskbar scale), plugin version badge, and collapsible Win32 diagnostics panel.
+- Built-in UI localization (`Auto`, English, 简体中文, 繁體中文) with instant switching in settings.
 - Command Palette actions (`Re-apply taskbar identity` and `Pick custom taskbar icon`).
 - Automated GitHub Release workflow and `npm version` sync for `manifest.json` and `versions.json`.

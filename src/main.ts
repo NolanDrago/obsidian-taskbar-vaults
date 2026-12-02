@@ -8,6 +8,7 @@ import {
   imageBlobToIco,
   isValidIcoBuffer,
 } from "./icon-codec.ts";
+import { getMessages, type Messages } from "./i18n.ts";
 import {
   buildVaultIdentity,
   deriveDefaultBadgeColor,
@@ -56,7 +57,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
     this.addCommand({
       id: "reapply-taskbar-identity",
-      name: "Re-apply taskbar identity",
+      name: this.t().cmdReapply,
       callback: async () => {
         await this.refreshTaskbar({
           regenerateIcon: true,
@@ -68,7 +69,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
     this.addCommand({
       id: "pick-custom-taskbar-icon",
-      name: "Pick custom taskbar icon",
+      name: this.t().cmdPickIcon,
       callback: () => {
         this.promptAndImportIconFile();
       },
@@ -118,6 +119,10 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
+  }
+
+  t(): Messages {
+    return getMessages(this.settings.language);
   }
 
   getVaultBasePath(): string {
@@ -260,7 +265,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
   private ensurePluginDir(): string {
     const dir = this.getPluginDirPath();
     if (!dir) {
-      throw new Error("Unable to resolve local vault filesystem path.");
+      throw new Error(this.t().errNoVaultPath);
     }
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
@@ -330,7 +335,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
     if (lowerName.endsWith(".ico")) {
       if (!isValidIcoBuffer(rawBuf)) {
-        throw new Error("The selected .ico file appears corrupted or invalid.");
+        throw new Error(this.t().errInvalidIco);
       }
       fs.writeFileSync(icoBackupPath, rawBuf);
       this.removeFileQuietly(sourcePath);
@@ -474,7 +479,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
         this.appliedWindowCount = 0;
         this.lastError = "";
         if (notify) {
-          new Notice("Taskbar Vaults is only active on Windows.");
+          new Notice(this.t().noticeWindowsOnly);
         }
         return;
       }
@@ -488,7 +493,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
         this.lastError = "";
         this.lastAppliedAt = new Date().toISOString();
         if (notify) {
-          new Notice("Taskbar Vaults disabled: restored default Obsidian grouping.");
+          new Notice(this.t().noticeDisabled);
         }
         return;
       }
@@ -520,10 +525,11 @@ export default class TaskbarVaultsPlugin extends Plugin {
       this.lastAppliedAt = new Date().toISOString();
 
       if (notify) {
+        const msg = this.t();
         if (this.applied) {
-          new Notice(`Taskbar Vaults applied (${identity.relaunchDisplayName}).`);
+          new Notice(msg.noticeApplied(identity.relaunchDisplayName));
         } else {
-          new Notice(`Taskbar Vaults failed: ${firstError || "unknown error"}`);
+          new Notice(msg.noticeFailed(firstError));
         }
       }
     } catch (err) {
@@ -531,7 +537,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
       this.lastError = msg;
       this.applied = false;
       if (options?.notify) {
-        new Notice(`Taskbar Vaults error: ${msg}`);
+        new Notice(this.t().noticeError(msg));
       }
     } finally {
       this.isApplying = false;
@@ -544,10 +550,11 @@ export default class TaskbarVaultsPlugin extends Plugin {
   }
 
   async resetToDefaults(): Promise<void> {
+    const keepLanguage = this.settings.language;
     this.removeFileQuietly(this.getCustomSourcePath());
     this.removeFileQuietly(this.getCustomIcoBackupPath());
     this.cleanupOldVersionedIcons("");
-    this.settings = { ...DEFAULT_SETTINGS };
+    this.settings = { ...DEFAULT_SETTINGS, language: keepLanguage };
     await this.saveSettings();
     await this.refreshTaskbar({
       regenerateIcon: true,

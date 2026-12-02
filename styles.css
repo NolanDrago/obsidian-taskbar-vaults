@@ -2,10 +2,11 @@
 
 .tv-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 14px;
+  flex-wrap: wrap;
 }
 
 .tv-header-left {
@@ -26,6 +27,12 @@
   font-size: var(--font-ui-smaller);
   font-weight: 500;
   color: var(--text-faint);
+}
+
+.tv-lang-select {
+  font-size: var(--font-ui-smaller);
+  height: 28px;
+  padding: 0 24px 0 8px;
 }
 
 .tv-platform-banner {

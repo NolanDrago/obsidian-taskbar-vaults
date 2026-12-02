@@ -1,11 +1,14 @@
 export type IconMode = "auto-badge" | "custom-image" | "obsidian-default";
 export type BadgeShape = "rounded" | "circle";
 export type ImageFitMode = "contain" | "cover";
+export type LanguageSetting = "auto" | "en" | "zh-Hans" | "zh-Hant";
+export type ResolvedLocale = "en" | "zh-Hans" | "zh-Hant";
 
 export const SETTINGS_SCHEMA_VERSION = 1;
 
 export interface PluginSettings {
   settingsVersion: number;
+  language: LanguageSetting;
   enabled: boolean;
   displayNameOverride: string;
   iconMode: IconMode;
@@ -22,6 +25,7 @@ export interface PluginSettings {
 
 export const DEFAULT_SETTINGS: PluginSettings = {
   settingsVersion: SETTINGS_SCHEMA_VERSION,
+  language: "auto",
   enabled: true,
   displayNameOverride: "",
   iconMode: "auto-badge",
