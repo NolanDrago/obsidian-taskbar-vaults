@@ -56,7 +56,11 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     this.debounceTimer = window.setTimeout(() => {
       this.debounceTimer = null;
       void this.plugin.saveSettings().then(async () => {
-        await this.plugin.refreshTaskbar({ regenerateIcon, notify: false });
+        await this.plugin.refreshTaskbar({
+          regenerateIcon,
+          notify: false,
+          forceTaskbarRefresh: true,
+        });
         this.refreshPreviewOnly();
       });
     }, 240);
@@ -259,9 +263,11 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       attr: { type: "button" },
     });
     reapplyBtn.addEventListener("click", () => {
-      void this.plugin.refreshTaskbar({ regenerateIcon: true, notify: true }).then(() => {
-        this.display();
-      });
+      void this.plugin
+        .refreshTaskbar({ regenerateIcon: true, notify: true, forceTaskbarRefresh: true })
+        .then(() => {
+          this.display();
+        });
     });
   }
 
@@ -284,7 +290,11 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
         if (this.plugin.settings.iconMode === opt.mode) return;
         this.plugin.settings.iconMode = opt.mode;
         void this.plugin.saveSettings().then(async () => {
-          await this.plugin.refreshTaskbar({ regenerateIcon: true, notify: false });
+          await this.plugin.refreshTaskbar({
+            regenerateIcon: true,
+            notify: false,
+            forceTaskbarRefresh: true,
+          });
           this.display();
         });
       });
@@ -332,7 +342,11 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
         this.plugin.settings.badgeBgColor = preset.bg;
         this.plugin.settings.badgeFgColor = preset.fg;
         void this.plugin.saveSettings().then(async () => {
-          await this.plugin.refreshTaskbar({ regenerateIcon: true, notify: false });
+          await this.plugin.refreshTaskbar({
+            regenerateIcon: true,
+            notify: false,
+            forceTaskbarRefresh: true,
+          });
           this.display();
         });
       });
@@ -368,7 +382,11 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.badgeShape = value as BadgeShape;
             await this.plugin.saveSettings();
-            await this.plugin.refreshTaskbar({ regenerateIcon: true, notify: false });
+            await this.plugin.refreshTaskbar({
+              regenerateIcon: true,
+              notify: false,
+              forceTaskbarRefresh: true,
+            });
             this.refreshPreviewOnly();
           }),
       );
@@ -390,7 +408,8 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       text: "Supports .ico, .png, .jpg, .webp, and .svg. Saved inside this vault's plugin folder so pinned icons never break.",
     });
 
-    const chooseBtn = dropzone.createEl("button", {
+    const btnRow = dropzone.createDiv({ cls: "tv-dropzone-actions" });
+    const chooseBtn = btnRow.createEl("button", {
       cls: "mod-cta",
       text: hasCustom && currentFile ? "Replace image..." : "Choose image...",
       attr: { type: "button" },
@@ -399,6 +418,19 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       evt.stopPropagation();
       this.plugin.promptAndImportIconFile(() => this.display(), this.containerEl.doc);
     });
+
+    if (hasCustom) {
+      const removeBtn = btnRow.createEl("button", {
+        text: "Remove custom image",
+        attr: { type: "button" },
+      });
+      removeBtn.addEventListener("click", (evt) => {
+        evt.stopPropagation();
+        void this.plugin.clearCustomIcon().then(() => {
+          this.display();
+        });
+      });
+    }
 
     dropzone.addEventListener("click", () => {
       this.plugin.promptAndImportIconFile(() => this.display(), this.containerEl.doc);
@@ -442,7 +474,11 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
             .onChange(async (value) => {
               this.plugin.settings.customImageFit = value as ImageFitMode;
               await this.plugin.saveSettings();
-              await this.plugin.refreshTaskbar({ regenerateIcon: true, notify: false });
+              await this.plugin.refreshTaskbar({
+                regenerateIcon: true,
+                notify: false,
+                forceTaskbarRefresh: true,
+              });
               this.refreshPreviewOnly();
             }),
         );

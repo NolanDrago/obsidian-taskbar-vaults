@@ -11,7 +11,7 @@ export interface ElectronAppDetailsOptions {
 
 export interface ElectronBrowserWindowLike {
   setAppDetails(options: ElectronAppDetailsOptions): void;
-  setIcon?(icon: string): void;
+  setIcon?(icon: unknown): void;
   isDestroyed?(): boolean;
 }
 
@@ -20,6 +20,13 @@ interface ElectronAwareWindow extends Window {
 }
 
 declare const require: ((id: string) => unknown) | undefined;
+
+const lastAppliedIconByWindow = new WeakMap<Window, string>();
+const TASKBAR_BOUNCE_DELAY_MS = 280;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export function isWindowsPlatform(): boolean {
   return typeof process !== "undefined" && process.platform === "win32";
@@ -61,19 +68,74 @@ export function resolveElectronWindow(win: Window): ElectronBrowserWindowLike | 
   return null;
 }
 
+async function resolveDefaultAppNativeIcon(execPath?: string): Promise<unknown | null> {
+  if (!execPath || !fs.existsSync(execPath) || typeof require !== "function") {
+    return null;
+  }
+  const loaders = [
+    () => (require("@electron/remote") as { app?: { getFileIcon?: (p: string, o?: { size: string }) => Promise<unknown> } })?.app,
+    () => (require("electron") as { remote?: { app?: { getFileIcon?: (p: string, o?: { size: string }) => Promise<unknown> } } })?.remote?.app,
+  ];
+  for (const load of loaders) {
+    try {
+      const app = load();
+      if (app && typeof app.getFileIcon === "function") {
+        return await app.getFileIcon(execPath, { size: "large" });
+      }
+    } catch {
+      // Try next loader
+    }
+  }
+  return null;
+}
+
 export interface ApplyWindowResult {
   ok: boolean;
   error?: string;
 }
 
+export interface ApplyGroupResult {
+  okCount: number;
+  firstError: string;
+}
+
+export interface ApplyWindowOptions {
+  iconPath?: string;
+  fallbackExecIconPath?: string;
+  forceTaskbarRefresh?: boolean;
+}
+
+function buildAppDetails(
+  identity: VaultIdentity,
+  effectiveIconPath: string,
+  appIdOverride?: string,
+): ElectronAppDetailsOptions {
+  const details: ElectronAppDetailsOptions = {
+    appId: appIdOverride ?? identity.appId,
+    relaunchDisplayName: identity.relaunchDisplayName,
+    relaunchCommand: identity.relaunchCommand,
+  };
+  if (effectiveIconPath) {
+    details.appIconPath = effectiveIconPath;
+    details.appIconIndex = 0;
+  }
+  return details;
+}
+
+function isWindowAlive(win: Window, bw: ElectronBrowserWindowLike): boolean {
+  if (win.closed) return false;
+  if (typeof bw.isDestroyed === "function" && bw.isDestroyed()) return false;
+  return true;
+}
+
 /**
- * Applies Windows AppUserModelID, relaunch metadata, and optional .ico icon to a BrowserWindow.
+ * Applies Windows AppUserModelID, relaunch metadata, and .ico icon to a single BrowserWindow
+ * (used for newly opened pop-out windows without disturbing existing windows).
  */
 export function applyIdentityToWindow(
   win: Window,
   identity: VaultIdentity,
-  iconPath?: string,
-  fallbackExecIconPath?: string,
+  options: ApplyWindowOptions = {},
 ): ApplyWindowResult {
   if (!isWindowsPlatform()) {
     return { ok: false, error: `Unsupported platform: ${process.platform}` };
@@ -83,32 +145,24 @@ export function applyIdentityToWindow(
   if (!bw) {
     return { ok: false, error: "Could not obtain Electron BrowserWindow handle." };
   }
-  if (typeof bw.isDestroyed === "function" && bw.isDestroyed()) {
+  if (!isWindowAlive(win, bw)) {
     return { ok: false, error: "Target window is already destroyed." };
   }
 
   try {
-    const details: ElectronAppDetailsOptions = {
-      appId: identity.appId,
-      relaunchDisplayName: identity.relaunchDisplayName,
-      relaunchCommand: identity.relaunchCommand,
-    };
-
+    const { iconPath, fallbackExecIconPath } = options;
     const hasCustomIcon = Boolean(iconPath && fs.existsSync(iconPath));
-    if (hasCustomIcon && iconPath) {
-      details.appIconPath = iconPath;
-      details.appIconIndex = 0;
-    } else if (fallbackExecIconPath && fs.existsSync(fallbackExecIconPath)) {
-      details.appIconPath = fallbackExecIconPath;
-      details.appIconIndex = 0;
-    }
+    const effectiveIconPath = hasCustomIcon && iconPath
+      ? iconPath
+      : (fallbackExecIconPath && fs.existsSync(fallbackExecIconPath) ? fallbackExecIconPath : "");
 
+    const details = buildAppDetails(identity, effectiveIconPath);
     bw.setAppDetails(details);
-
     if (hasCustomIcon && iconPath && typeof bw.setIcon === "function") {
       bw.setIcon(iconPath);
     }
 
+    lastAppliedIconByWindow.set(win, effectiveIconPath);
     return { ok: true };
   } catch (err) {
     return {
@@ -119,6 +173,99 @@ export function applyIdentityToWindow(
 }
 
 /**
+ * Applies taskbar identity across ALL windows of a vault in lockstep.
+ * When the icon changes (or forceTaskbarRefresh is requested), every window in the group
+ * temporarily leaves the vault's AppUserModelID together for ~280ms so Windows 11 Explorer
+ * fully drops the old taskbar group button and repaints immediately with the new icon.
+ */
+export async function applyIdentityToWindows(
+  windows: readonly Window[],
+  identity: VaultIdentity,
+  options: ApplyWindowOptions = {},
+): Promise<ApplyGroupResult> {
+  if (!isWindowsPlatform()) {
+    return { okCount: 0, firstError: `Unsupported platform: ${process.platform}` };
+  }
+
+  const { iconPath, fallbackExecIconPath, forceTaskbarRefresh } = options;
+  const hasCustomIcon = Boolean(iconPath && fs.existsSync(iconPath));
+  const effectiveIconPath = hasCustomIcon && iconPath
+    ? iconPath
+    : (fallbackExecIconPath && fs.existsSync(fallbackExecIconPath) ? fallbackExecIconPath : "");
+
+  const targets: Array<{ win: Window; bw: ElectronBrowserWindowLike }> = [];
+  let firstError = "";
+
+  for (const win of windows) {
+    const bw = resolveElectronWindow(win);
+    if (!bw) {
+      if (!firstError) firstError = "Could not obtain Electron BrowserWindow handle.";
+      continue;
+    }
+    if (!isWindowAlive(win, bw)) {
+      continue;
+    }
+    targets.push({ win, bw });
+  }
+
+  if (targets.length === 0) {
+    return { okCount: 0, firstError };
+  }
+
+  const iconArg: unknown = hasCustomIcon && iconPath
+    ? iconPath
+    : await resolveDefaultAppNativeIcon(fallbackExecIconPath);
+
+  const anyIconChanged = targets.some(({ win }) => {
+    const prev = lastAppliedIconByWindow.get(win);
+    return prev !== undefined && prev !== effectiveIconPath;
+  });
+  const shouldBounce = Boolean(forceTaskbarRefresh || anyIconChanged);
+
+  const finalDetails = buildAppDetails(identity, effectiveIconPath);
+
+  if (shouldBounce) {
+    const nonce = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 4)}`;
+    const tempAppId = `${identity.appId.slice(0, 116)}.r${nonce}`;
+    const bounceDetails = buildAppDetails(identity, effectiveIconPath, tempAppId);
+
+    // Step 1: Move ALL vault windows out of identity.appId together
+    for (const { win, bw } of targets) {
+      if (!isWindowAlive(win, bw)) continue;
+      try {
+        if (iconArg && typeof bw.setIcon === "function") {
+          bw.setIcon(iconArg);
+        }
+        bw.setAppDetails(bounceDetails);
+      } catch (err) {
+        if (!firstError) firstError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    // Step 2: Give Windows 11 Explorer time to discard the emptied group's cached icon
+    await sleep(TASKBAR_BOUNCE_DELAY_MS);
+  }
+
+  // Step 3: Commit final AppUserModelID + RelaunchIconResource + HICON together
+  let okCount = 0;
+  for (const { win, bw } of targets) {
+    if (!isWindowAlive(win, bw)) continue;
+    try {
+      bw.setAppDetails(finalDetails);
+      if (iconArg && typeof bw.setIcon === "function") {
+        bw.setIcon(iconArg);
+      }
+      lastAppliedIconByWindow.set(win, effectiveIconPath);
+      okCount++;
+    } catch (err) {
+      if (!firstError) firstError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return { okCount, firstError };
+}
+
+/**
  * Resets a BrowserWindow back to Obsidian's default Windows taskbar group.
  */
 export function resetWindowIdentity(win: Window): ApplyWindowResult {
@@ -126,16 +273,23 @@ export function resetWindowIdentity(win: Window): ApplyWindowResult {
     return { ok: false, error: `Unsupported platform: ${process.platform}` };
   }
 
+  lastAppliedIconByWindow.delete(win);
+
   const bw = resolveElectronWindow(win);
   if (!bw) {
     return { ok: false, error: "Could not obtain Electron BrowserWindow handle." };
   }
-  if (typeof bw.isDestroyed === "function" && bw.isDestroyed()) {
+  if (!isWindowAlive(win, bw)) {
     return { ok: true };
   }
 
   try {
-    bw.setAppDetails({ appId: "obsidian" });
+    bw.setAppDetails({
+      appId: "obsidian",
+      ...(process.execPath && fs.existsSync(process.execPath)
+        ? { appIconPath: process.execPath, appIconIndex: 0 }
+        : {}),
+    });
     return { ok: true };
   } catch (err) {
     return {

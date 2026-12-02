@@ -16,6 +16,7 @@ export interface PluginSettings {
   customImageFit: ImageFitMode;
   customIconSourceName: string;
   customIconVersion: number;
+  activeIconFilename: string;
   applyToPopouts: boolean;
 }
 
@@ -31,6 +32,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   customImageFit: "contain",
   customIconSourceName: "",
   customIconVersion: 0,
+  activeIconFilename: "",
   applyToPopouts: true,
 };
 

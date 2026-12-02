@@ -312,6 +312,15 @@
   color: var(--text-muted);
 }
 
+.tv-dropzone-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .tv-tip-box {
   padding: 12px 14px;
   border-radius: var(--radius-m);
