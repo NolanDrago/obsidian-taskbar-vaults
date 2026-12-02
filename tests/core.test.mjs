@@ -1,0 +1,141 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildAsciiSlug,
+  buildRelaunchCommand,
+  buildVaultIdentity,
+  deriveDefaultBadgeColor,
+  deriveDefaultBadgeText,
+  escapeWindowsQuotedArg,
+  normalizeVaultPath,
+} from "../src/identity.ts";
+import {
+  encodePngsToIco,
+  icoBufferToPreviewDataUrl,
+  isValidIcoBuffer,
+} from "../src/icon-codec.ts";
+
+const SYNTHETIC_EXEC = "C:\\Program Files\\Obsidian\\Obsidian.exe";
+
+test("pure CJK vault names produce distinct, valid ASCII AppUserModelIDs", () => {
+  const names = ["個人筆記", "專案規劃", "プロジェクト", "업무 노트"];
+  const ids = names.map((name, idx) =>
+    buildVaultIdentity(name, `C:\\Vaults\\Dir${idx}\\${name}`, SYNTHETIC_EXEC, undefined, true),
+  );
+
+  const uniqueIds = new Set(ids.map((x) => x.appId));
+  assert.equal(uniqueIds.size, names.length);
+
+  for (const id of ids) {
+    assert.match(id.appId, /^obsidian\.vault\.v-[0-9a-f]{8}$/);
+    assert.ok(id.appId.length <= 128);
+    assert.ok(/^[\x20-\x7E]+$/.test(id.appId));
+    assert.ok(!id.appId.includes(" "));
+  }
+});
+
+test("same vault name in different directories produces distinct AppUserModelIDs", () => {
+  const alpha = buildVaultIdentity("Notes", "C:\\Vaults\\Alpha\\Notes", SYNTHETIC_EXEC, undefined, true);
+  const beta = buildVaultIdentity("Notes", "C:\\Vaults\\Beta\\Notes", SYNTHETIC_EXEC, undefined, true);
+
+  assert.notEqual(alpha.appId, beta.appId);
+  assert.equal(alpha.slug, "notes");
+  assert.equal(beta.slug, "notes");
+  assert.notEqual(alpha.hash8, beta.hash8);
+});
+
+test("Windows path normalization is case-insensitive and ignores trailing slashes", () => {
+  const a = normalizeVaultPath("C:\\Vaults\\Alpha\\Notes\\", true);
+  const b = normalizeVaultPath("c:/vaults/alpha/notes", true);
+  assert.equal(a, b);
+});
+
+test("relaunchCommand safely encodes spaces, CJK, ampersands, and quotes", () => {
+  const cmd = buildRelaunchCommand(
+    'C:\\Program Files\\Obsidian "Beta"\\Obsidian.exe',
+    "Work & 個人筆記 (2026)",
+  );
+
+  assert.ok(cmd.startsWith('"C:\\Program Files\\Obsidian \\"Beta\\"\\Obsidian.exe" '));
+  assert.ok(
+    cmd.endsWith('"obsidian://open?vault=Work%20%26%20%E5%80%8B%E4%BA%BA%E7%AD%86%E8%A8%98%20(2026)"'),
+  );
+  assert.equal(escapeWindowsQuotedArg('foo"bar\\'), 'foo\\"bar\\\\');
+});
+
+test("display name override falls back cleanly when blank or whitespace", () => {
+  const fallback = buildVaultIdentity("Work & Notes", "C:\\Vaults\\Work", SYNTHETIC_EXEC, "   ", true);
+  assert.equal(fallback.relaunchDisplayName, "Work & Notes");
+
+  const custom = buildVaultIdentity("Work & Notes", "C:\\Vaults\\Work", SYNTHETIC_EXEC, "  Daily Work \n", true);
+  assert.equal(custom.relaunchDisplayName, "Daily Work");
+});
+
+test("slug builder truncates long names and strips leading/trailing dashes", () => {
+  const longName = "Very Long Workspace Name With Special Characters !!! 2026 Edition";
+  const slug = buildAsciiSlug(longName);
+  assert.ok(slug.length <= 32);
+  assert.ok(!slug.startsWith("-"));
+  assert.ok(!slug.endsWith("-"));
+  assert.match(slug, /^[a-z0-9-]+$/);
+});
+
+test("auto badge text & color helpers handle ASCII, CJK, and emoji cleanly", () => {
+  assert.equal(deriveDefaultBadgeText("Work Notes"), "WN");
+  assert.equal(deriveDefaultBadgeText("Alpha"), "AL");
+  assert.equal(deriveDefaultBadgeText("個人筆記"), "個");
+  assert.equal(deriveDefaultBadgeText("🚀 Launch"), "🚀");
+
+  const colorA = deriveDefaultBadgeColor("1a2b3c4d");
+  const colorB = deriveDefaultBadgeColor("1a2b3c4d");
+  assert.deepEqual(colorA, colorB);
+  assert.match(colorA.bg, /^#[0-9a-f]{6}$/i);
+});
+
+test("encodePngsToIco produces valid ICO header, directory offsets, and preview data URL", () => {
+  // Minimal fake PNG signature + payload bytes for binary layout verification
+  const fakePng16 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const fakePng256 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6, 5, 4]);
+
+  const ico = encodePngsToIco([
+    { size: 16, png: fakePng16 },
+    { size: 256, png: fakePng256 },
+  ]);
+
+  assert.equal(isValidIcoBuffer(ico), true);
+
+  const view = new DataView(ico.buffer, ico.byteOffset, ico.byteLength);
+  assert.equal(view.getUint16(0, true), 0); // reserved
+  assert.equal(view.getUint16(2, true), 1); // type = ICO
+  assert.equal(view.getUint16(4, true), 2); // count = 2
+
+  // Entry 0: 16x16
+  assert.equal(view.getUint8(6), 16);
+  assert.equal(view.getUint8(7), 16);
+  assert.equal(view.getUint32(6 + 8, true), fakePng16.byteLength);
+  assert.equal(view.getUint32(6 + 12, true), 6 + 32);
+
+  // Entry 1: 256x256 encoded as 0 in ICONDIRENTRY
+  assert.equal(view.getUint8(22), 0);
+  assert.equal(view.getUint8(23), 0);
+  assert.equal(view.getUint32(22 + 8, true), fakePng256.byteLength);
+  assert.equal(view.getUint32(22 + 12, true), 6 + 32 + fakePng16.byteLength);
+
+  // Preview prefers highest-res PNG entry
+  const preview = icoBufferToPreviewDataUrl(ico);
+  assert.ok(preview?.startsWith("data:image/png;base64,"));
+});
+
+test("isValidIcoBuffer rejects invalid or truncated buffers", () => {
+  assert.equal(isValidIcoBuffer(new Uint8Array([])), false);
+  assert.equal(isValidIcoBuffer(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0])), false);
+
+  // Header claims 1 image with out-of-bounds offset
+  const bad = new Uint8Array(22);
+  const view = new DataView(bad.buffer);
+  view.setUint16(2, 1, true);
+  view.setUint16(4, 1, true);
+  view.setUint32(6 + 8, 100, true);
+  view.setUint32(6 + 12, 22, true);
+  assert.equal(isValidIcoBuffer(bad), false);
+});

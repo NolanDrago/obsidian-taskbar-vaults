@@ -1,0 +1,13 @@
+# Dependencies
+node_modules/
+
+# Build output (attached to GitHub Releases, not committed to source)
+main.js
+*.map
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
