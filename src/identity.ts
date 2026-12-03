@@ -111,7 +111,7 @@ export function deriveDefaultBadgeText(vaultName: string): string {
 
   const first = graphemes[0];
   // Non-ASCII (CJK, emoji, etc.): 1 grapheme reads cleanest at taskbar sizes
-  if (/[^\x00-\x7F]/.test(first)) {
+  if (Array.from(first).some((ch) => (ch.codePointAt(0) ?? 0) > 0x7f)) {
     return first;
   }
 

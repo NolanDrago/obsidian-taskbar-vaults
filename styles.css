@@ -403,3 +403,9 @@
   word-break: break-all;
   user-select: text;
 }
+
+.tv-hidden-file-input {
+  position: fixed;
+  left: -9999px;
+  opacity: 0;
+}

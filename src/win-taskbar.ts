@@ -26,7 +26,7 @@ const lastAppliedIconByWindow = new WeakMap<Window, string>();
 const TASKBAR_BOUNCE_DELAY_MS = 280;
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 export function isWindowsPlatform(): boolean {
@@ -69,7 +69,7 @@ export function resolveElectronWindow(win: Window): ElectronBrowserWindowLike | 
   return null;
 }
 
-async function resolveDefaultAppNativeIcon(execPath?: string): Promise<unknown | null> {
+async function resolveDefaultAppNativeIcon(execPath?: string): Promise<unknown> {
   if (!execPath || !fs.existsSync(execPath) || typeof require !== "function") {
     return null;
   }

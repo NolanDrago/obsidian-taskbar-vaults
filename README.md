@@ -4,6 +4,8 @@
 
 Give every Obsidian vault its own Windows taskbar icon, separate taskbar group, and pin-to-taskbar shortcut — just like separate Chrome profiles, without installing Windhawk or running any background helper.
 
+![Taskbar Vaults demo](./assets/taskbar-vaults-demo.gif)
+
 ---
 
 ## Why I built this
@@ -18,7 +20,7 @@ Windows already has a clean, built-in way for apps to behave like separate progr
 - **Easy icon customization** — Open **Settings → Taskbar Vaults** to:
   - Customize the **Auto badge** (letters, CJK characters, or emoji, preset color swatches or any hex color, rounded square or circle).
   - Use a **Custom image** by clicking or dragging in any `.ico`, `.png`, `.jpg`, `.webp`, or `.svg` file. Non-ICO images are converted to multi-resolution `.ico` right inside Obsidian and saved inside the vault's plugin folder, so cleaning out your Downloads folder won't break pinned icons.
-  - Keep the **Obsidian default** icon if you only want separate taskbar groups.
+  - Keep the **Obsidian default** icon — either pure default, or with a transparent **top-right corner overlay** (custom image or badge) layered over the Obsidian crystal so your vaults stay recognizable at a glance.
 - **Pin to taskbar & direct relaunch** — Right-click a vault's taskbar icon and pick **Pin to taskbar**. Even after closing every Obsidian window, clicking that pinned icon launches straight into that specific vault and docks back into the same taskbar slot.
 - **Pop-out windows stay grouped** — Detached tab windows automatically inherit their parent vault's taskbar group and icon (optional toggle in settings).
 - **Safe with non-ASCII & duplicate vault names** — Works reliably with Chinese, Japanese, Korean, spaces, and special characters, and hashes the vault path so two vaults named `Notes` in different folders never collide.

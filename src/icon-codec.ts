@@ -427,7 +427,7 @@ export async function imageBlobToIco(
 
   const frames: IcoFrame[] = [];
   for (const size of sizes) {
-    const canvas = document.createElement("canvas");
+    const canvas = createEl("canvas");
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext("2d");
@@ -479,7 +479,7 @@ export function renderBadgeCanvas(
   fgColor: string,
   shape: BadgeShape = "rounded",
 ): HTMLCanvasElement {
-  const canvas = document.createElement("canvas");
+  const canvas = createEl("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
@@ -516,8 +516,9 @@ export function renderBadgeCanvas(
   ctx.restore();
 
   const label = text.trim() || "V";
-  const charCount = Array.from(label).length;
-  const isAscii = /^[\x00-\x7F]+$/.test(label);
+  const labelChars = Array.from(label);
+  const charCount = labelChars.length;
+  const isAscii = labelChars.every((ch) => (ch.codePointAt(0) ?? 0) <= 0x7f);
 
   let fontRatio = 0.54;
   if (charCount >= 3) {
@@ -566,7 +567,7 @@ export async function generateBadgeIco(
   for (const size of sizes) {
     let canvas: HTMLCanvasElement;
     if (layout === "corner-overlay") {
-      canvas = document.createElement("canvas");
+      canvas = createEl("canvas");
       canvas.width = size;
       canvas.height = size;
       const ctx = canvas.getContext("2d");

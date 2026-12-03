@@ -1,6 +1,8 @@
 import esbuild from "esbuild";
-import process from "process";
-import builtins from "builtin-modules";
+import { builtinModules } from "node:module";
+import process from "node:process";
+
+const bareBuiltins = builtinModules.map((m) => (m.startsWith("node:") ? m.slice(5) : m));
 
 const banner = `/*
 Taskbar Vaults - Windows taskbar grouping & custom icons for Obsidian vaults
@@ -29,8 +31,8 @@ const context = await esbuild.context({
     "@lezer/common",
     "@lezer/highlight",
     "@lezer/lr",
-    ...builtins,
-    ...builtins.map((m) => `node:${m}`),
+    ...bareBuiltins,
+    ...bareBuiltins.map((m) => `node:${m}`),
   ],
   format: "cjs",
   target: "es2020",

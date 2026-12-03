@@ -67,7 +67,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
     const header = containerEl.createDiv({ cls: "tv-header" });
     const headerLeft = header.createDiv({ cls: "tv-header-left" });
-    headerLeft.createEl("h2", { cls: "tv-header-title", text: this.plugin.manifest.name });
+    headerLeft.createDiv({ cls: "tv-header-title", text: this.plugin.manifest.name });
     headerLeft.createSpan({
       cls: "tv-version-badge",
       text: `v${this.plugin.manifest.version}`,

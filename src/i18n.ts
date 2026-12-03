@@ -120,7 +120,7 @@ export function detectObsidianLocale(): string {
 }
 
 export function resolveLocale(
-  setting: LanguageSetting | string | undefined,
+  setting: LanguageSetting | undefined,
   detectedRaw?: string,
 ): ResolvedLocale {
   if (setting === "en" || setting === "zh-Hans" || setting === "zh-Hant") {
@@ -414,7 +414,7 @@ export const MESSAGES_BY_LOCALE: Record<ResolvedLocale, Messages> = {
 };
 
 export function getMessages(
-  setting: LanguageSetting | string | undefined,
+  setting: LanguageSetting | undefined,
   detectedRaw?: string,
 ): Messages {
   return MESSAGES_BY_LOCALE[resolveLocale(setting, detectedRaw)];

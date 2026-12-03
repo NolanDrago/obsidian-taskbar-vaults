@@ -2,7 +2,7 @@
   "id": "taskbar-vaults",
   "name": "Taskbar Vaults",
   "version": "1.0.0",
-  "minAppVersion": "1.0.0",
+  "minAppVersion": "1.4.0",
   "description": "Give every vault its own Windows taskbar group, custom icon, and pin-to-taskbar relaunch shortcut.",
   "author": "RrrrrDa",
   "isDesktopOnly": true

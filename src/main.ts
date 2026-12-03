@@ -511,13 +511,11 @@ export default class TaskbarVaultsPlugin extends Plugin {
   }
 
   promptAndImportIconFile(onComplete?: () => void, targetDoc?: Document): void {
-    const doc = targetDoc ?? document;
+    const doc = targetDoc ?? activeDocument;
     const input = doc.createElement("input");
     input.type = "file";
     input.accept = ".ico,.png,.jpg,.jpeg,.webp,.svg,image/*";
-    input.style.position = "fixed";
-    input.style.left = "-9999px";
-    input.style.opacity = "0";
+    input.className = "tv-hidden-file-input";
 
     const cleanup = () => {
       if (input.parentNode) {
