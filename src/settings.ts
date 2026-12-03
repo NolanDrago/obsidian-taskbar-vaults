@@ -7,6 +7,7 @@ import {
   type IconMode,
   type ImageFitMode,
   type LanguageSetting,
+  type ObsidianOverlayMode,
 } from "./types.ts";
 import { isWindowsPlatform } from "./win-taskbar.ts";
 
@@ -134,6 +135,8 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       this.renderAutoBadgeSection(containerEl);
     } else if (this.plugin.settings.iconMode === "custom-image") {
       this.renderCustomImageSection(containerEl);
+    } else if (this.plugin.settings.iconMode === "obsidian-default") {
+      this.renderObsidianDefaultSection(containerEl);
     }
 
     new Setting(containerEl).setName(t.sectionLabelHeading).setHeading();
@@ -175,10 +178,8 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
     const left = card.createDiv({ cls: "tv-preview-left" });
 
-    const previewUrl =
-      this.plugin.settings.iconMode === "obsidian-default"
-        ? null
-        : this.plugin.getIconPreviewDataUrl();
+    const pureDefault = this.plugin.usesPureObsidianIcon();
+    const previewUrl = pureDefault ? null : this.plugin.getIconPreviewDataUrl();
 
     const iconTile = left.createEl("button", {
       cls: "tv-icon-tile",
@@ -193,8 +194,25 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
         cls: "tv-icon-tile-img",
         attr: { src: previewUrl, alt: "Vault taskbar icon preview" },
       });
-    } else if (this.plugin.settings.iconMode === "obsidian-default") {
-      iconTile.createDiv({ cls: "tv-icon-tile-placeholder", text: t.iconPlaceholderObsidian });
+    } else if (pureDefault) {
+      const placeholder = iconTile.createDiv({
+        cls: "tv-icon-tile-placeholder",
+        text: t.iconPlaceholderObsidian,
+      });
+      void this.plugin.getDefaultObsidianIconPreviewDataUrl().then((url) => {
+        if (!url || !iconTile.isConnected) return;
+        placeholder.remove();
+        iconTile.insertBefore(
+          iconTile.doc.createElement("img"),
+          iconTile.firstChild,
+        );
+        const img = iconTile.querySelector("img");
+        if (img) {
+          img.className = "tv-icon-tile-img";
+          img.src = url;
+          img.alt = "Obsidian default icon preview";
+        }
+      });
     } else {
       iconTile.createDiv({ cls: "tv-icon-tile-placeholder", text: t.iconPlaceholderNone });
     }
@@ -252,15 +270,6 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     meta.createDiv({ cls: "tv-preview-sub", text: diag.appId });
 
     const actions = card.createDiv({ cls: "tv-preview-actions" });
-    const uploadBtn = actions.createEl("button", {
-      cls: "mod-cta",
-      text: t.btnUploadImage,
-      attr: { type: "button" },
-    });
-    uploadBtn.addEventListener("click", () => {
-      this.plugin.promptAndImportIconFile(() => this.display(), this.containerEl.doc);
-    });
-
     const reapplyBtn = actions.createEl("button", {
       text: t.btnReapply,
       attr: { type: "button" },
@@ -272,6 +281,52 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
           this.display();
         });
     });
+  }
+
+  private renderObsidianDefaultSection(containerEl: HTMLElement): void {
+    const t = this.plugin.t();
+    const setting = new Setting(containerEl)
+      .setName(t.obsidianOverlayName)
+      .setDesc(t.obsidianOverlayDesc);
+
+    const group = setting.controlEl.createDiv({ cls: "tv-segmented" });
+    const options: Array<{ value: ObsidianOverlayMode; label: string }> = [
+      { value: "none", label: t.overlayNone },
+      { value: "custom-image", label: t.overlayCustomImage },
+      { value: "auto-badge", label: t.overlayAutoBadge },
+    ];
+
+    for (const opt of options) {
+      const btn = group.createEl("button", {
+        cls: "tv-segmented-btn",
+        text: opt.label,
+        attr: {
+          type: "button",
+          "aria-pressed": String(this.plugin.settings.obsidianOverlay === opt.value),
+        },
+      });
+      if (this.plugin.settings.obsidianOverlay === opt.value) {
+        btn.addClass("is-selected");
+      }
+      btn.addEventListener("click", () => {
+        if (this.plugin.settings.obsidianOverlay === opt.value) return;
+        this.plugin.settings.obsidianOverlay = opt.value;
+        void this.plugin.saveSettings().then(async () => {
+          await this.plugin.refreshTaskbar({
+            regenerateIcon: true,
+            notify: false,
+            forceTaskbarRefresh: true,
+          });
+          this.display();
+        });
+      });
+    }
+
+    if (this.plugin.settings.obsidianOverlay === "custom-image") {
+      this.renderCustomImageSection(containerEl);
+    } else if (this.plugin.settings.obsidianOverlay === "auto-badge") {
+      this.renderAutoBadgeSection(containerEl);
+    }
   }
 
   private renderModeCards(containerEl: HTMLElement): void {

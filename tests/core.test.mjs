@@ -11,6 +11,7 @@ import {
 } from "../src/identity.ts";
 import {
   encodePngsToIco,
+  extractLargestPngFromBuffer,
   icoBufferToPreviewDataUrl,
   isValidIcoBuffer,
 } from "../src/icon-codec.ts";
@@ -172,7 +173,51 @@ test("all locale dictionaries define identical message keys", () => {
   assert.deepEqual(hansKeys, enKeys);
   assert.deepEqual(hantKeys, enKeys);
 
-  assert.equal(getMessages("zh-Hans").btnUploadImage, "上传图片");
-  assert.equal(getMessages("zh-Hant").btnUploadImage, "上傳圖片");
-  assert.equal(getMessages("en").btnUploadImage, "Upload image");
+  assert.equal(getMessages("zh-Hans").obsidianOverlayName, "右上角叠加");
+  assert.equal(getMessages("zh-Hant").obsidianOverlayName, "右上角疊加");
+  assert.equal(getMessages("en").obsidianOverlayName, "Top-right overlay");
+});
+
+function buildMinimalSyntheticPng(width, height) {
+  // 8-byte PNG signature + 25-byte IHDR chunk + 12-byte IEND chunk
+  const buf = new Uint8Array(8 + 25 + 12);
+  const view = new DataView(buf.buffer);
+  buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  // IHDR chunk
+  view.setUint32(8, 13, false);
+  buf.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, width, false);
+  view.setUint32(20, height, false);
+  // IEND chunk
+  view.setUint32(33, 0, false);
+  buf.set([0x49, 0x45, 0x4e, 0x44], 37);
+  return buf;
+}
+
+test("extractLargestPngFromBuffer extracts the highest-resolution embedded PNG cleanly", () => {
+  const smallPng = buildMinimalSyntheticPng(32, 32);
+  const largePng = buildMinimalSyntheticPng(256, 256);
+  const noiseA = new Uint8Array([0x00, 0x11, 0x22, 0x33]);
+  const noiseB = new Uint8Array([0xff, 0xfe, 0x89, 0x50, 0x4e, 0x47]); // truncated decoy
+
+  const combined = new Uint8Array(
+    noiseA.length + smallPng.length + noiseB.length + largePng.length + 4,
+  );
+  let off = 0;
+  combined.set(noiseA, off);
+  off += noiseA.length;
+  combined.set(smallPng, off);
+  off += smallPng.length;
+  combined.set(noiseB, off);
+  off += noiseB.length;
+  combined.set(largePng, off);
+
+  const extracted = extractLargestPngFromBuffer(combined);
+  assert.ok(extracted);
+  assert.equal(extracted.byteLength, largePng.byteLength);
+  const view = new DataView(extracted.buffer, extracted.byteOffset, extracted.byteLength);
+  assert.equal(view.getUint32(16, false), 256);
+  assert.equal(view.getUint32(20, false), 256);
+
+  assert.equal(extractLargestPngFromBuffer(new Uint8Array([1, 2, 3, 4])), null);
 });

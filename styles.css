@@ -264,6 +264,39 @@
   align-items: center;
 }
 
+.tv-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.tv-segmented button.tv-segmented-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: calc(var(--radius-s) - 2px);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: 500;
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.tv-segmented button.tv-segmented-btn:hover {
+  color: var(--text-normal);
+}
+
+.tv-segmented button.tv-segmented-btn.is-selected {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
 .tv-swatch-row button.tv-swatch-btn {
   width: 24px;
   height: 24px;

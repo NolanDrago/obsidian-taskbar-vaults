@@ -1,4 +1,4 @@
-import type { BadgeShape, ImageFitMode } from "./types.ts";
+import type { BadgeShape, IconLayout, ImageFitMode } from "./types.ts";
 
 export interface IcoFrame {
   size: number;
@@ -15,6 +15,83 @@ export function hasPngSignature(buf: Uint8Array): boolean {
     if (buf[i] !== PNG_SIGNATURE[i]) return false;
   }
   return true;
+}
+
+/**
+ * Scans a binary buffer (such as a PE `.rsrc` section) for embedded PNG payloads,
+ * walking PNG chunks to IEND, and returns a clean copy of the highest-resolution PNG found.
+ */
+export function extractLargestPngFromBuffer(buf: Uint8Array): Uint8Array | null {
+  if (buf.byteLength < 33) return null;
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+
+  let bestStart = -1;
+  let bestEnd = -1;
+  let bestArea = -1;
+
+  for (let i = 0; i <= buf.byteLength - 33; i++) {
+    if (buf[i] !== 0x89 || buf[i + 1] !== 0x50 || buf[i + 2] !== 0x4e || buf[i + 3] !== 0x47) {
+      continue;
+    }
+    if (buf[i + 4] !== 0x0d || buf[i + 5] !== 0x0a || buf[i + 6] !== 0x1a || buf[i + 7] !== 0x0a) {
+      continue;
+    }
+
+    // Verify first chunk is IHDR (length = 13, type = "IHDR")
+    const ihdrLen = view.getUint32(i + 8, false);
+    if (
+      ihdrLen !== 13 ||
+      buf[i + 12] !== 0x49 ||
+      buf[i + 13] !== 0x48 ||
+      buf[i + 14] !== 0x44 ||
+      buf[i + 15] !== 0x52
+    ) {
+      continue;
+    }
+
+    const width = view.getUint32(i + 16, false);
+    const height = view.getUint32(i + 20, false);
+    if (width === 0 || height === 0 || width > 4096 || height > 4096) {
+      continue;
+    }
+
+    // Walk PNG chunks until IEND
+    let cursor = i + 8;
+    let end = -1;
+    while (cursor + 12 <= buf.byteLength) {
+      const chunkLen = view.getUint32(cursor, false);
+      const nextCursor = cursor + 12 + chunkLen;
+      if (nextCursor > buf.byteLength || nextCursor <= cursor) {
+        break;
+      }
+      const isIend =
+        buf[cursor + 4] === 0x49 &&
+        buf[cursor + 5] === 0x45 &&
+        buf[cursor + 6] === 0x4e &&
+        buf[cursor + 7] === 0x44;
+      cursor = nextCursor;
+      if (isIend) {
+        end = cursor;
+        break;
+      }
+    }
+
+    if (end > i) {
+      const area = width * height;
+      if (area > bestArea) {
+        bestArea = area;
+        bestStart = i;
+        bestEnd = end;
+      }
+      i = end - 1;
+    }
+  }
+
+  if (bestStart < 0 || bestEnd <= bestStart) {
+    return null;
+  }
+
+  return buf.slice(bestStart, bestEnd);
 }
 
 /**
@@ -149,6 +226,41 @@ export function icoBufferToPreviewDataUrl(buf: Uint8Array): string | null {
   return `data:image/x-icon;base64,${uint8ToBase64(buf)}`;
 }
 
+/**
+ * Extracts a browser-decodable Blob from a valid ICO file (preferring the largest PNG frame).
+ */
+export function icoBufferToImageBlob(buf: Uint8Array): Blob | null {
+  if (!isValidIcoBuffer(buf)) return null;
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const count = view.getUint16(4, true);
+
+  let bestPng: Uint8Array | null = null;
+  let bestSize = -1;
+
+  for (let i = 0; i < count; i++) {
+    const entryOffset = 6 + i * 16;
+    const rawW = view.getUint8(entryOffset);
+    const dim = rawW === 0 ? 256 : rawW;
+    const bytesInRes = view.getUint32(entryOffset + 8, true);
+    const imageOffset = view.getUint32(entryOffset + 12, true);
+    const slice = buf.subarray(imageOffset, imageOffset + bytesInRes);
+
+    if (hasPngSignature(slice) && dim > bestSize) {
+      bestSize = dim;
+      bestPng = slice;
+    }
+  }
+
+  if (bestPng) {
+    const copy = new Uint8Array(bestPng.byteLength);
+    copy.set(bestPng);
+    return new Blob([copy], { type: "image/png" });
+  }
+  const copy = new Uint8Array(buf.byteLength);
+  copy.set(buf);
+  return new Blob([copy], { type: "image/x-icon" });
+}
+
 async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((result) => {
@@ -175,13 +287,134 @@ async function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
   }
 }
 
+async function loadOptionalBaseIcon(baseIconPng?: Uint8Array | null): Promise<HTMLImageElement | null> {
+  if (!baseIconPng || baseIconPng.byteLength === 0) return null;
+  try {
+    const copy = new Uint8Array(baseIconPng.byteLength);
+    copy.set(baseIconPng);
+    return await loadImageFromBlob(new Blob([copy], { type: "image/png" }));
+  } catch {
+    return null;
+  }
+}
+
+function drawFallbackCrystal(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  boxSize: number,
+): void {
+  const px = (nx: number) => x + nx * boxSize;
+  const py = (ny: number) => y + ny * boxSize;
+
+  ctx.save();
+  // Base silhouette
+  ctx.beginPath();
+  ctx.moveTo(px(0.56), py(0.05));
+  ctx.lineTo(px(0.84), py(0.32));
+  ctx.lineTo(px(0.88), py(0.68));
+  ctx.lineTo(px(0.66), py(0.95));
+  ctx.lineTo(px(0.28), py(0.86));
+  ctx.lineTo(px(0.14), py(0.54));
+  ctx.lineTo(px(0.3), py(0.2));
+  ctx.closePath();
+
+  const grad = ctx.createLinearGradient(px(0.2), py(0.08), px(0.85), py(0.92));
+  grad.addColorStop(0, "#a882ff");
+  grad.addColorStop(0.5, "#7c3aed");
+  grad.addColorStop(1, "#4c1d95");
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Light upper facet
+  ctx.beginPath();
+  ctx.moveTo(px(0.56), py(0.05));
+  ctx.lineTo(px(0.84), py(0.32));
+  ctx.lineTo(px(0.54), py(0.54));
+  ctx.lineTo(px(0.3), py(0.2));
+  ctx.closePath();
+  ctx.fillStyle = "rgba(255, 255, 255, 0.24)";
+  ctx.fill();
+
+  // Deep lower-left facet
+  ctx.beginPath();
+  ctx.moveTo(px(0.14), py(0.54));
+  ctx.lineTo(px(0.54), py(0.54));
+  ctx.lineTo(px(0.66), py(0.95));
+  ctx.lineTo(px(0.28), py(0.86));
+  ctx.closePath();
+  ctx.fillStyle = "rgba(25, 10, 60, 0.34)";
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawCornerOverlayBase(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  baseImg: HTMLImageElement | null,
+): void {
+  const baseSize = size * 0.8;
+  const baseX = size * 0.02;
+  const baseY = size - baseSize - size * 0.02;
+
+  if (baseImg) {
+    drawImageFitted(ctx, baseImg, baseX, baseY, baseSize, "contain");
+  } else {
+    drawFallbackCrystal(ctx, baseX, baseY, baseSize);
+  }
+}
+
+function getCornerOverlayRect(size: number): { x: number; y: number; box: number } {
+  const box = size * 0.54;
+  const x = size - box - size * 0.01;
+  const y = size * 0.01;
+  return { x, y, box };
+}
+
+function drawImageFitted(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  targetX: number,
+  targetY: number,
+  targetSize: number,
+  fitMode: ImageFitMode,
+): void {
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  if (!srcW || !srcH) return;
+
+  ctx.save();
+  if (fitMode === "cover") {
+    ctx.beginPath();
+    ctx.rect(targetX, targetY, targetSize, targetSize);
+    ctx.clip();
+    const scale = Math.max(targetSize / srcW, targetSize / srcH);
+    const drawW = srcW * scale;
+    const drawH = srcH * scale;
+    const dx = targetX + (targetSize - drawW) / 2;
+    const dy = targetY + (targetSize - drawH) / 2;
+    ctx.drawImage(img, dx, dy, drawW, drawH);
+  } else {
+    const scale = Math.min(targetSize / srcW, targetSize / srcH);
+    const drawW = srcW * scale;
+    const drawH = srcH * scale;
+    const dx = targetX + (targetSize - drawW) / 2;
+    const dy = targetY + (targetSize - drawH) / 2;
+    ctx.drawImage(img, dx, dy, drawW, drawH);
+  }
+  ctx.restore();
+}
+
 /**
- * Converts a PNG/JPG/WebP/GIF/SVG image Blob into a multi-resolution Windows .ico buffer.
+ * Converts a PNG/JPG/WebP/GIF/SVG (or extracted ICO) image Blob into a multi-resolution Windows .ico buffer.
+ * Supports full-icon replacement as well as pure-transparent top-right corner overlay over the Obsidian base icon.
  */
 export async function imageBlobToIco(
   blob: Blob,
   fitMode: ImageFitMode = "contain",
   sizes: readonly number[] = STANDARD_ICO_SIZES,
+  layout: IconLayout = "full",
+  baseIconPng?: Uint8Array | null,
 ): Promise<Uint8Array> {
   const img = await loadImageFromBlob(blob);
   const srcW = img.naturalWidth || img.width;
@@ -189,6 +422,8 @@ export async function imageBlobToIco(
   if (!srcW || !srcH) {
     throw new Error("Image has zero dimensions");
   }
+
+  const baseImg = layout === "corner-overlay" ? await loadOptionalBaseIcon(baseIconPng) : null;
 
   const frames: IcoFrame[] = [];
   for (const size of sizes) {
@@ -204,20 +439,12 @@ export async function imageBlobToIco(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
 
-    if (fitMode === "cover") {
-      const scale = Math.max(size / srcW, size / srcH);
-      const drawW = srcW * scale;
-      const drawH = srcH * scale;
-      const dx = (size - drawW) / 2;
-      const dy = (size - drawH) / 2;
-      ctx.drawImage(img, dx, dy, drawW, drawH);
+    if (layout === "corner-overlay") {
+      drawCornerOverlayBase(ctx, size, baseImg);
+      const { x, y, box } = getCornerOverlayRect(size);
+      drawImageFitted(ctx, img, x, y, box, fitMode);
     } else {
-      const scale = Math.min(size / srcW, size / srcH);
-      const drawW = srcW * scale;
-      const drawH = srcH * scale;
-      const dx = (size - drawW) / 2;
-      const dy = (size - drawH) / 2;
-      ctx.drawImage(img, dx, dy, drawW, drawH);
+      drawImageFitted(ctx, img, 0, 0, size, fitMode);
     }
 
     const png = await canvasToPngBytes(canvas);
@@ -322,6 +549,7 @@ export function renderBadgeCanvas(
 
 /**
  * Generates a crisp multi-resolution Windows .ico badge from text + colors + shape.
+ * Supports both full-icon and top-right corner overlay over the Obsidian base icon.
  */
 export async function generateBadgeIco(
   text: string,
@@ -329,10 +557,34 @@ export async function generateBadgeIco(
   fgColor: string,
   shape: BadgeShape = "rounded",
   sizes: readonly number[] = STANDARD_ICO_SIZES,
+  layout: IconLayout = "full",
+  baseIconPng?: Uint8Array | null,
 ): Promise<Uint8Array> {
+  const baseImg = layout === "corner-overlay" ? await loadOptionalBaseIcon(baseIconPng) : null;
+
   const frames: IcoFrame[] = [];
   for (const size of sizes) {
-    const canvas = renderBadgeCanvas(size, text, bgColor, fgColor, shape);
+    let canvas: HTMLCanvasElement;
+    if (layout === "corner-overlay") {
+      canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        throw new Error("2D canvas context unavailable");
+      }
+      ctx.clearRect(0, 0, size, size);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+
+      drawCornerOverlayBase(ctx, size, baseImg);
+      const { x, y, box } = getCornerOverlayRect(size);
+      const oversampledSize = Math.max(32, Math.round(box * 2));
+      const badgeCanvas = renderBadgeCanvas(oversampledSize, text, bgColor, fgColor, shape);
+      ctx.drawImage(badgeCanvas, x, y, box, box);
+    } else {
+      canvas = renderBadgeCanvas(size, text, bgColor, fgColor, shape);
+    }
     const png = await canvasToPngBytes(canvas);
     frames.push({ size, png });
   }

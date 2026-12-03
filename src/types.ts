@@ -1,4 +1,6 @@
 export type IconMode = "auto-badge" | "custom-image" | "obsidian-default";
+export type IconLayout = "full" | "corner-overlay";
+export type ObsidianOverlayMode = "none" | "custom-image" | "auto-badge";
 export type BadgeShape = "rounded" | "circle";
 export type ImageFitMode = "contain" | "cover";
 export type LanguageSetting = "auto" | "en" | "zh-Hans" | "zh-Hant";
@@ -12,6 +14,7 @@ export interface PluginSettings {
   enabled: boolean;
   displayNameOverride: string;
   iconMode: IconMode;
+  obsidianOverlay: ObsidianOverlayMode;
   badgeText: string;
   badgeBgColor: string;
   badgeFgColor: string;
@@ -29,6 +32,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   enabled: true,
   displayNameOverride: "",
   iconMode: "auto-badge",
+  obsidianOverlay: "none",
   badgeText: "",
   badgeBgColor: "",
   badgeFgColor: "#ffffff",

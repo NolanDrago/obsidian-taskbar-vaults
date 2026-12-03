@@ -4,9 +4,11 @@ import * as path from "node:path";
 import { FileSystemAdapter, Notice, Plugin, WorkspaceWindow } from "obsidian";
 import {
   generateBadgeIco,
+  icoBufferToImageBlob,
   icoBufferToPreviewDataUrl,
   imageBlobToIco,
   isValidIcoBuffer,
+  STANDARD_ICO_SIZES,
 } from "./icon-codec.ts";
 import { getMessages, type Messages } from "./i18n.ts";
 import {
@@ -25,6 +27,7 @@ import {
 import {
   applyIdentityToWindow,
   applyIdentityToWindows,
+  extractExecutableIconPng,
   isWindowsPlatform,
   resetWindowIdentity,
 } from "./win-taskbar.ts";
@@ -109,9 +112,27 @@ export default class TaskbarVaultsPlugin extends Plugin {
   }
 
   async loadSettings(): Promise<void> {
-    const loaded = (await this.loadData()) as Partial<PluginSettings> | null;
+    const loaded = (await this.loadData()) as (Partial<PluginSettings> & { iconLayout?: string }) | null;
     this.settings = Object.assign({}, DEFAULT_SETTINGS, loaded ?? {});
-    if (this.settings.settingsVersion !== SETTINGS_SCHEMA_VERSION) {
+
+    let migrated = false;
+    if (loaded?.iconLayout === "corner-overlay") {
+      if (this.settings.iconMode === "custom-image") {
+        this.settings.iconMode = "obsidian-default";
+        this.settings.obsidianOverlay = "custom-image";
+        migrated = true;
+      } else if (this.settings.iconMode === "auto-badge") {
+        this.settings.iconMode = "obsidian-default";
+        this.settings.obsidianOverlay = "auto-badge";
+        migrated = true;
+      }
+    }
+    if ("iconLayout" in (this.settings as unknown as Record<string, unknown>)) {
+      delete (this.settings as unknown as Record<string, unknown>).iconLayout;
+      migrated = true;
+    }
+
+    if (this.settings.settingsVersion !== SETTINGS_SCHEMA_VERSION || migrated) {
       this.settings.settingsVersion = SETTINGS_SCHEMA_VERSION;
       await this.saveSettings();
     }
@@ -273,8 +294,57 @@ export default class TaskbarVaultsPlugin extends Plugin {
     return dir;
   }
 
-  private async ensureActiveIconFile(forceRegenerate: boolean): Promise<string | undefined> {
+  usesPureObsidianIcon(): boolean {
+    if (this.settings.iconMode !== "obsidian-default") {
+      return false;
+    }
+    if (this.settings.obsidianOverlay === "none") {
+      return true;
+    }
+    if (this.settings.obsidianOverlay === "custom-image" && !this.hasCustomIconStored()) {
+      return true;
+    }
+    return false;
+  }
+
+  private getEffectiveIconPlan():
+    | { kind: "obsidian-default" }
+    | { kind: "custom-image"; layout: "full" | "corner-overlay" }
+    | { kind: "auto-badge"; layout: "full" | "corner-overlay" } {
     if (this.settings.iconMode === "obsidian-default") {
+      if (this.settings.obsidianOverlay === "custom-image") {
+        return { kind: "custom-image", layout: "corner-overlay" };
+      }
+      if (this.settings.obsidianOverlay === "auto-badge") {
+        return { kind: "auto-badge", layout: "corner-overlay" };
+      }
+      return { kind: "obsidian-default" };
+    }
+    if (this.settings.iconMode === "custom-image") {
+      return { kind: "custom-image", layout: "full" };
+    }
+    return { kind: "auto-badge", layout: "full" };
+  }
+
+  async getDefaultObsidianIconPreviewDataUrl(): Promise<string | null> {
+    const execPath = typeof process !== "undefined" ? process.execPath : "";
+    const png = await extractExecutableIconPng(execPath);
+    if (!png || png.byteLength === 0) return null;
+    const base64 = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
+    return `data:image/png;base64,${base64}`;
+  }
+
+  private async getObsidianBaseIconPng(layout: "full" | "corner-overlay"): Promise<Uint8Array | null> {
+    if (layout !== "corner-overlay") {
+      return null;
+    }
+    const execPath = typeof process !== "undefined" ? process.execPath : "";
+    return extractExecutableIconPng(execPath);
+  }
+
+  private async ensureActiveIconFile(forceRegenerate: boolean): Promise<string | undefined> {
+    const plan = this.getEffectiveIconPlan();
+    if (plan.kind === "obsidian-default") {
       return undefined;
     }
 
@@ -284,14 +354,21 @@ export default class TaskbarVaultsPlugin extends Plugin {
       Boolean(currentPath) &&
       fs.existsSync(currentPath);
 
-    if (this.settings.iconMode === "custom-image") {
+    if (plan.kind === "custom-image") {
       const sourcePath = this.getCustomSourcePath();
       const icoBackupPath = this.getCustomIcoBackupPath();
 
       if (sourcePath && fs.existsSync(sourcePath) && (forceRegenerate || !hasCurrentHashed)) {
         const raw = fs.readFileSync(sourcePath);
         const blob = new Blob([raw]);
-        const icoBytes = await imageBlobToIco(blob, this.settings.customImageFit);
+        const basePng = await this.getObsidianBaseIconPng(plan.layout);
+        const icoBytes = await imageBlobToIco(
+          blob,
+          this.settings.customImageFit,
+          STANDARD_ICO_SIZES,
+          plan.layout,
+          basePng,
+        );
         const written = this.writeVersionedActiveIcon(icoBytes);
         await this.saveSettings();
         return written;
@@ -299,21 +376,48 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
       if (icoBackupPath && fs.existsSync(icoBackupPath) && (forceRegenerate || !hasCurrentHashed)) {
         const raw = fs.readFileSync(icoBackupPath);
-        const icoBytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-        const written = this.writeVersionedActiveIcon(icoBytes);
+        const rawIco = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+        let finalIco: Uint8Array = rawIco;
+        if (plan.layout === "corner-overlay") {
+          const blob = icoBufferToImageBlob(rawIco);
+          if (blob) {
+            const basePng = await this.getObsidianBaseIconPng("corner-overlay");
+            finalIco = await imageBlobToIco(
+              blob,
+              this.settings.customImageFit,
+              STANDARD_ICO_SIZES,
+              "corner-overlay",
+              basePng,
+            );
+          }
+        }
+        const written = this.writeVersionedActiveIcon(finalIco);
         await this.saveSettings();
         return written;
       }
 
-      if (hasCurrentHashed) {
+      if (!this.hasCustomIconStored()) {
+        if (plan.layout === "corner-overlay") {
+          return undefined;
+        }
+        // Full custom-image mode with no image uploaded yet: fall back to generating a clean auto-badge
+      } else if (hasCurrentHashed) {
         return currentPath;
       }
-      // No custom icon uploaded yet: fall back to generating a clean auto-badge
     }
 
     if (forceRegenerate || !hasCurrentHashed) {
       const { text, bg, fg } = this.getEffectiveBadgeParams();
-      const icoBytes = await generateBadgeIco(text, bg, fg, this.settings.badgeShape);
+      const basePng = await this.getObsidianBaseIconPng(plan.layout);
+      const icoBytes = await generateBadgeIco(
+        text,
+        bg,
+        fg,
+        this.settings.badgeShape,
+        STANDARD_ICO_SIZES,
+        plan.layout,
+        basePng,
+      );
       const written = this.writeVersionedActiveIcon(icoBytes);
       await this.saveSettings();
       return written;
@@ -324,7 +428,8 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
   /**
    * Imports a user-selected .ico or raster/SVG image, stores a self-contained copy
-   * inside the plugin directory, switches to custom-image mode, and applies immediately.
+   * inside the plugin directory, and applies immediately.
+   * When invoked from Obsidian-default mode, stays in Obsidian-default with a top-right corner overlay.
    */
   async importIconFile(file: File): Promise<void> {
     this.ensurePluginDir();
@@ -333,21 +438,48 @@ export default class TaskbarVaultsPlugin extends Plugin {
     const rawBuf = new Uint8Array(await file.arrayBuffer());
     const lowerName = file.name.toLowerCase();
 
+    const useCornerOverlay = this.settings.iconMode === "obsidian-default";
+    const layout: "full" | "corner-overlay" = useCornerOverlay ? "corner-overlay" : "full";
+    const basePng = await this.getObsidianBaseIconPng(layout);
+
     if (lowerName.endsWith(".ico")) {
       if (!isValidIcoBuffer(rawBuf)) {
         throw new Error(this.t().errInvalidIco);
       }
       fs.writeFileSync(icoBackupPath, rawBuf);
       this.removeFileQuietly(sourcePath);
-      this.writeVersionedActiveIcon(rawBuf);
+      let finalIco: Uint8Array = rawBuf;
+      if (useCornerOverlay) {
+        const blob = icoBufferToImageBlob(rawBuf);
+        if (blob) {
+          finalIco = await imageBlobToIco(
+            blob,
+            this.settings.customImageFit,
+            STANDARD_ICO_SIZES,
+            "corner-overlay",
+            basePng,
+          );
+        }
+      }
+      this.writeVersionedActiveIcon(finalIco);
     } else {
-      const icoBytes = await imageBlobToIco(file, this.settings.customImageFit);
+      const icoBytes = await imageBlobToIco(
+        file,
+        this.settings.customImageFit,
+        STANDARD_ICO_SIZES,
+        layout,
+        basePng,
+      );
       fs.writeFileSync(sourcePath, rawBuf);
       this.removeFileQuietly(icoBackupPath);
       this.writeVersionedActiveIcon(icoBytes);
     }
 
-    this.settings.iconMode = "custom-image";
+    if (useCornerOverlay) {
+      this.settings.obsidianOverlay = "custom-image";
+    } else {
+      this.settings.iconMode = "custom-image";
+    }
     this.settings.customIconSourceName = path.basename(file.name);
     await this.saveSettings();
     await this.refreshTaskbar({
@@ -358,13 +490,17 @@ export default class TaskbarVaultsPlugin extends Plugin {
   }
 
   /**
-   * Removes the stored custom image and switches back to the auto-generated badge.
+   * Removes the stored custom image and restores the fallback icon for the current mode.
    */
   async clearCustomIcon(): Promise<void> {
     this.removeFileQuietly(this.getCustomSourcePath());
     this.removeFileQuietly(this.getCustomIcoBackupPath());
     this.settings.customIconSourceName = "";
-    this.settings.iconMode = "auto-badge";
+    if (this.settings.iconMode === "obsidian-default") {
+      this.settings.obsidianOverlay = "none";
+    } else {
+      this.settings.iconMode = "auto-badge";
+    }
     this.settings.activeIconFilename = "";
     await this.saveSettings();
     await this.refreshTaskbar({
@@ -442,10 +578,9 @@ export default class TaskbarVaultsPlugin extends Plugin {
   private applyToSingleWindow(win: Window, forceTaskbarRefresh: boolean): boolean {
     if (!isWindowsPlatform() || !this.settings.enabled) return false;
     const identity = this.getVaultIdentity();
-    const iconPath =
-      this.settings.iconMode === "obsidian-default" ? undefined : this.getActiveIconPath();
-    const fallbackExec =
-      this.settings.iconMode === "obsidian-default" ? process.execPath : undefined;
+    const pureDefault = this.usesPureObsidianIcon();
+    const iconPath = pureDefault ? undefined : this.getActiveIconPath();
+    const fallbackExec = pureDefault ? process.execPath : undefined;
     const res = applyIdentityToWindow(win, identity, {
       iconPath,
       fallbackExecIconPath: fallbackExec,
@@ -500,8 +635,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
       const iconPath = await this.ensureActiveIconFile(regenerateIcon);
       const identity = this.getVaultIdentity();
-      const fallbackExec =
-        this.settings.iconMode === "obsidian-default" ? process.execPath : undefined;
+      const fallbackExec = !iconPath ? process.execPath : undefined;
 
       const windows = this.getTargetWindows(this.settings.applyToPopouts);
       const { okCount, firstError } = await applyIdentityToWindows(windows, identity, {
@@ -565,14 +699,13 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
   getDiagnostics(): TaskbarDiagnostics {
     const identity = this.getVaultIdentity();
-    const iconPath =
-      this.settings.iconMode === "obsidian-default"
-        ? `${process.execPath},0`
-        : this.getActiveIconPath();
-    const iconExists =
-      this.settings.iconMode === "obsidian-default"
-        ? Boolean(process.execPath && fs.existsSync(process.execPath))
-        : Boolean(iconPath && fs.existsSync(iconPath));
+    const pureDefault = this.usesPureObsidianIcon();
+    const iconPath = pureDefault
+      ? `${process.execPath},0`
+      : this.getActiveIconPath();
+    const iconExists = pureDefault
+      ? Boolean(process.execPath && fs.existsSync(process.execPath))
+      : Boolean(iconPath && fs.existsSync(iconPath));
 
     return {
       pluginVersion: this.manifest.version,

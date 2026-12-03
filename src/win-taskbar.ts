@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { extractLargestPngFromBuffer } from "./icon-codec.ts";
 import type { VaultIdentity } from "./types.ts";
 
 export interface ElectronAppDetailsOptions {
@@ -86,6 +87,122 @@ async function resolveDefaultAppNativeIcon(execPath?: string): Promise<unknown |
       // Try next loader
     }
   }
+  return null;
+}
+
+const MAX_PE_RSRC_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Reads only the PE `.rsrc` section of a Windows executable (e.g. Obsidian.exe)
+ * and extracts its highest-resolution embedded PNG icon without loading the full binary.
+ */
+function extractPngFromPeResourceSection(execPath: string): Uint8Array | null {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(execPath, "r");
+    const headerBuf = Buffer.alloc(4096);
+    const headerBytes = fs.readSync(fd, headerBuf, 0, headerBuf.length, 0);
+    if (headerBytes < 64) return null;
+
+    // Verify DOS "MZ" header
+    if (headerBuf[0] !== 0x4d || headerBuf[1] !== 0x5a) return null;
+    const peOffset = headerBuf.readUInt32LE(0x3c);
+    if (peOffset + 24 > headerBytes) return null;
+
+    // Verify "PE\0\0" signature
+    if (
+      headerBuf[peOffset] !== 0x50 ||
+      headerBuf[peOffset + 1] !== 0x45 ||
+      headerBuf[peOffset + 2] !== 0x00 ||
+      headerBuf[peOffset + 3] !== 0x00
+    ) {
+      return null;
+    }
+
+    const numSections = headerBuf.readUInt16LE(peOffset + 6);
+    const optHeaderSize = headerBuf.readUInt16LE(peOffset + 20);
+    const sectionTableOffset = peOffset + 24 + optHeaderSize;
+    const sectionTableEnd = sectionTableOffset + numSections * 40;
+
+    let tableBuf = headerBuf;
+    let tableBase = sectionTableOffset;
+    if (sectionTableEnd > headerBytes) {
+      tableBuf = Buffer.alloc(numSections * 40);
+      const read = fs.readSync(fd, tableBuf, 0, tableBuf.length, sectionTableOffset);
+      if (read < tableBuf.length) return null;
+      tableBase = 0;
+    }
+
+    for (let i = 0; i < numSections; i++) {
+      const off = tableBase + i * 40;
+      const name = tableBuf.toString("ascii", off, off + 8).replace(/\0+$/, "");
+      if (name !== ".rsrc") continue;
+
+      const rawSize = tableBuf.readUInt32LE(off + 16);
+      const rawPtr = tableBuf.readUInt32LE(off + 20);
+      if (rawSize === 0 || rawSize > MAX_PE_RSRC_BYTES) return null;
+
+      const rsrcBuf = Buffer.alloc(rawSize);
+      const bytesRead = fs.readSync(fd, rsrcBuf, 0, rawSize, rawPtr);
+      if (bytesRead <= 0) return null;
+
+      return extractLargestPngFromBuffer(
+        new Uint8Array(rsrcBuf.buffer, rsrcBuf.byteOffset, bytesRead),
+      );
+    }
+
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
+
+let cachedExecPath = "";
+let cachedExecIconPng: Uint8Array | null = null;
+
+/**
+ * Extracts the host Obsidian executable's own icon as PNG bytes for corner-overlay composition.
+ * Prefers the crisp 256x256 PNG inside the PE `.rsrc` section, falling back to Electron's getFileIcon.
+ */
+export async function extractExecutableIconPng(execPath?: string): Promise<Uint8Array | null> {
+  if (!execPath || !fs.existsSync(execPath)) return null;
+  if (cachedExecPath === execPath && cachedExecIconPng) {
+    return cachedExecIconPng;
+  }
+
+  const pePng = extractPngFromPeResourceSection(execPath);
+  if (pePng) {
+    cachedExecPath = execPath;
+    cachedExecIconPng = pePng;
+    return pePng;
+  }
+
+  try {
+    const nativeImg = (await resolveDefaultAppNativeIcon(execPath)) as {
+      toPNG?: () => Buffer | Uint8Array;
+    } | null;
+    if (nativeImg && typeof nativeImg.toPNG === "function") {
+      const buf = nativeImg.toPNG();
+      if (buf && buf.byteLength > 0) {
+        const copy = new Uint8Array(buf.byteLength);
+        copy.set(buf);
+        cachedExecPath = execPath;
+        cachedExecIconPng = copy;
+        return copy;
+      }
+    }
+  } catch {
+    // Fall through to null (caller uses procedural fallback)
+  }
+
   return null;
 }
 

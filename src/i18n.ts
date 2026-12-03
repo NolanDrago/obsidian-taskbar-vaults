@@ -23,7 +23,6 @@ export interface Messages {
   statusError: string;
   statusActive: (count: number) => string;
   statusPending: string;
-  btnUploadImage: string;
   btnReapply: string;
 
   // General toggles
@@ -32,7 +31,7 @@ export interface Messages {
   popoutsName: string;
   popoutsDesc: string;
 
-  // Mode section
+  // Mode & layout section
   sectionIconHeading: string;
   modeAutoTitle: string;
   modeAutoDesc: string;
@@ -40,6 +39,11 @@ export interface Messages {
   modeCustomDesc: string;
   modeDefaultTitle: string;
   modeDefaultDesc: string;
+  obsidianOverlayName: string;
+  obsidianOverlayDesc: string;
+  overlayNone: string;
+  overlayCustomImage: string;
+  overlayAutoBadge: string;
 
   // Auto badge controls
   badgeTextName: string;
@@ -160,7 +164,6 @@ const EN_MESSAGES: Messages = {
   statusError: "Error",
   statusActive: (n) => `Active · ${n} win`,
   statusPending: "Pending",
-  btnUploadImage: "Upload image",
   btnReapply: "Re-apply",
 
   enableName: "Enable taskbar separation",
@@ -174,7 +177,12 @@ const EN_MESSAGES: Messages = {
   modeCustomTitle: "Custom image",
   modeCustomDesc: "Use any .ico, .png, .jpg, .webp, or .svg file.",
   modeDefaultTitle: "Obsidian default",
-  modeDefaultDesc: "Split taskbar group only, keeping the standard icon.",
+  modeDefaultDesc: "Keep the Obsidian icon, optionally with a top-right corner image or badge.",
+  obsidianOverlayName: "Top-right overlay",
+  obsidianOverlayDesc: "Overlay a custom image or badge transparently on the top-right corner of the Obsidian icon.",
+  overlayNone: "None",
+  overlayCustomImage: "Custom image",
+  overlayAutoBadge: "Badge",
 
   badgeTextName: "Badge text",
   badgeTextDesc: "1–2 letters, a CJK character, or a single emoji. Leave empty to derive automatically.",
@@ -244,7 +252,6 @@ const ZH_HANS_MESSAGES: Messages = {
   statusError: "异常",
   statusActive: (n) => `已生效 · ${n} 个窗口`,
   statusPending: "待生效",
-  btnUploadImage: "上传图片",
   btnReapply: "重新应用",
 
   enableName: "启用任务栏独立分组",
@@ -258,7 +265,12 @@ const ZH_HANS_MESSAGES: Messages = {
   modeCustomTitle: "自定义图片",
   modeCustomDesc: "使用任意 .ico、.png、.jpg、.webp 或 .svg 文件。",
   modeDefaultTitle: "Obsidian 默认",
-  modeDefaultDesc: "仅拆分任务栏分组，保留原版 Obsidian 图标。",
+  modeDefaultDesc: "保留原版 Obsidian 图标，可选在右上角叠加自定义图片或徽章。",
+  obsidianOverlayName: "右上角叠加",
+  obsidianOverlayDesc: "在 Obsidian 紫晶图标的右上角纯透明叠加自定义图片或徽章。",
+  overlayNone: "无（纯原版）",
+  overlayCustomImage: "自定义图片",
+  overlayAutoBadge: "徽章",
 
   badgeTextName: "徽章文字",
   badgeTextDesc: "支持 1–2 个字母、单个汉字或 Emoji，留空则根据仓库名自动生成。",
@@ -328,7 +340,6 @@ const ZH_HANT_MESSAGES: Messages = {
   statusError: "異常",
   statusActive: (n) => `已生效 · ${n} 個視窗`,
   statusPending: "待生效",
-  btnUploadImage: "上傳圖片",
   btnReapply: "重新套用",
 
   enableName: "啟用工作列獨立分組",
@@ -342,7 +353,12 @@ const ZH_HANT_MESSAGES: Messages = {
   modeCustomTitle: "自訂圖片",
   modeCustomDesc: "使用任意 .ico、.png、.jpg、.webp 或 .svg 檔案。",
   modeDefaultTitle: "Obsidian 預設",
-  modeDefaultDesc: "僅拆分工作列分組，保留原版 Obsidian 圖示。",
+  modeDefaultDesc: "保留原版 Obsidian 圖示，可選擇在右上角疊加自訂圖片或徽章。",
+  obsidianOverlayName: "右上角疊加",
+  obsidianOverlayDesc: "在 Obsidian 紫晶圖示的右上角純透明疊加自訂圖片或徽章。",
+  overlayNone: "無（純原版）",
+  overlayCustomImage: "自訂圖片",
+  overlayAutoBadge: "徽章",
 
   badgeTextName: "徽章文字",
   badgeTextDesc: "支援 1–2 個字母、單個中文字或 Emoji，留空則依 Vault 名稱自動產生。",
