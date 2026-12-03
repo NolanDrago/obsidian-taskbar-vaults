@@ -74,6 +74,10 @@ To inspect live Win32 `AppUserModelID` and relaunch properties written to open O
 powershell -ExecutionPolicy Bypass -File scripts/verify-win32.ps1
 ```
 
+## Acknowledgements
+
+- Thanks for the community support: https://linux.do
+
 ## License
 
 [MIT](./LICENSE)

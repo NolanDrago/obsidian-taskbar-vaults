@@ -74,6 +74,10 @@ node scripts/deploy-local.mjs --vault "C:\Vaults\Alpha" --enable
 powershell -ExecutionPolicy Bypass -File scripts/verify-win32.ps1
 ```
 
+## 致謝
+
+- 感謝社群支持：https://linux.do
+
 ## 授權條款
 
 [MIT](./LICENSE)
