@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { BADGE_COLOR_PRESETS, type BadgeColorPreset, type VaultIdentity } from "./types.ts";
+import {
+  BADGE_COLOR_PRESETS,
+  type BadgeColorPreset,
+  type TaskbarDiagnostics,
+  type VaultIdentity,
+} from "./types.ts";
 
 const APP_ID_PREFIX = "obsidian.vault.";
 const MAX_SLUG_LENGTH = 32;
@@ -166,4 +171,155 @@ export function deriveDefaultBadgeColor(hash8: string): BadgeColorPreset {
   const numeric = Number.parseInt(hash8.slice(0, 4), 16);
   const index = Number.isFinite(numeric) ? numeric % BADGE_COLOR_PRESETS.length : 0;
   return BADGE_COLOR_PRESETS[index];
+}
+
+/**
+ * Strips Windows / POSIX absolute paths and vault URIs from error strings so copied
+ * diagnostics never expose local usernames, directory trees, or private vault names.
+ */
+export function redactSensitivePaths(input: string): string {
+  if (!input) return "";
+  return input
+    .replace(/obsidian:\/\/open\?vault=[^\s"')]+/gi, "obsidian://open?vault=<redacted>")
+    .replace(/"[a-zA-Z]:\\[^"\r\n]*"/g, '"<path>"')
+    .replace(/[a-zA-Z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\s\\/:*?"<>|\r\n]*/g, "<path>")
+    .replace(/\\\\[^\s\\/:*?"<>|]+\\[^\s"')]+/g, "<unc-path>")
+    .replace(/\/(?:Users|home)\/[^\s"')]+/g, "<path>");
+}
+
+/**
+ * Replaces the human-readable vault slug in an AppUserModelID with `<vault>` while
+ * keeping the structural prefix, hash8, icon cache tag, and revision intact for debugging.
+ */
+export function redactAppIdForDiagnostics(appId: string, hash8: string): string {
+  if (!appId) return "";
+  const marker = `-${hash8}`;
+  const idx = appId.indexOf(marker);
+  if (idx >= 0 && appId.startsWith(APP_ID_PREFIX)) {
+    return `${APP_ID_PREFIX}<vault>${appId.slice(idx)}`;
+  }
+  return `${APP_ID_PREFIX}<vault>`;
+}
+
+const WINDOWS_BUILD_TO_RELEASE: Record<number, string> = {
+  19041: "2004",
+  19042: "20H2",
+  19043: "21H1",
+  19044: "21H2",
+  19045: "22H2",
+  22000: "21H2",
+  22621: "22H2",
+  22631: "23H2",
+  26100: "24H2",
+  26200: "25H2",
+};
+
+/**
+ * Produces a human-readable, privacy-safe OS summary (e.g. "Windows 11 Home (25H2, build 10.0.26200)")
+ * so Windows 11 is clearly distinguished from Windows 10 kernel version "10.0.*".
+ */
+export function formatOsSummary(
+  platform: string,
+  osName: string,
+  osRelease: string,
+): string {
+  const cleanName = osName.trim();
+  const cleanRelease = osRelease.trim();
+
+  if (platform === "win32") {
+    const match = cleanRelease.match(/^10\.0\.(\d+)/);
+    const build = match ? Number.parseInt(match[1], 10) : Number.NaN;
+    const derivedName =
+      cleanName ||
+      (Number.isFinite(build)
+        ? build >= 22000
+          ? "Windows 11"
+          : "Windows 10"
+        : "Windows");
+    const featureTag = Number.isFinite(build) ? WINDOWS_BUILD_TO_RELEASE[build] : undefined;
+    if (cleanRelease) {
+      return featureTag
+        ? `${derivedName} (${featureTag}, build ${cleanRelease})`
+        : `${derivedName} (build ${cleanRelease})`;
+    }
+    return derivedName;
+  }
+
+  if (cleanName && cleanRelease) {
+    return `${cleanName} (${cleanRelease})`;
+  }
+  return cleanName || cleanRelease || platform || "unknown";
+}
+
+/**
+ * Summarizes technical traits of a vault path (spaces, non-ASCII, UNC, cloud-sync folder)
+ * without exposing the path itself, usernames, or folder names.
+ */
+export function describeVaultPathTraits(vaultPath: string): string {
+  const trimmed = vaultPath.trim();
+  if (!trimmed) return "unavailable";
+
+  const traits: string[] = [];
+  const isUnc = trimmed.startsWith("\\\\") || trimmed.startsWith("//");
+  traits.push(isUnc ? "unc" : "local");
+
+  const hasNonAscii = Array.from(trimmed).some((ch) => (ch.codePointAt(0) ?? 0) > 0x7f);
+  traits.push(hasNonAscii ? "non-ascii" : "ascii");
+  traits.push(trimmed.includes(" ") ? "spaces" : "no-spaces");
+
+  const lower = trimmed.toLowerCase();
+  if (lower.includes("onedrive")) {
+    traits.push("onedrive");
+  } else if (lower.includes("dropbox")) {
+    traits.push("dropbox");
+  } else if (lower.includes("icloud") || lower.includes("mobile documents")) {
+    traits.push("icloud");
+  } else if (lower.includes("google drive") || lower.includes("googledrive")) {
+    traits.push("gdrive");
+  }
+
+  traits.push(`len=${trimmed.length}`);
+  return traits.join(", ");
+}
+
+/**
+ * Formats a privacy-safe, high-signal diagnostic report suitable for pasting directly
+ * into public GitHub issues.
+ */
+export function formatDiagnosticsReport(diag: TaskbarDiagnostics): string {
+  const iconModeSummary =
+    diag.iconMode === "obsidian-default"
+      ? `obsidian-default (overlay=${diag.obsidianOverlay}, hue=${diag.obsidianHueRotate}deg)`
+      : diag.iconMode === "custom-image"
+        ? `custom-image (fit=${diag.customImageFit}, sourceExt=${diag.customIconExt})`
+        : "auto-badge (full)";
+
+  const icoMeta =
+    diag.iconValidIco === null
+      ? `exists=${diag.iconExists}`
+      : `exists=${diag.iconExists}, validIco=${diag.iconValidIco}, bytes=${diag.iconSizeBytes}${diag.iconFrameSummary ? `, frames=${diag.iconFrameSummary}` : ""}`;
+
+  const osSummary =
+    diag.osDisplay || formatOsSummary(diag.platform, diag.osVersion, diag.osRelease);
+
+  const lines = [
+    `Plugin:        v${diag.pluginVersion} (minApp ${diag.minAppVersion})`,
+    `OS:            ${osSummary} · ${diag.platform}/${diag.arch} · supported=${diag.supported}`,
+    `App Runtime:   Obsidian ${diag.obsidianVersion} · Electron ${diag.electronVersion} · Chrome ${diag.chromiumVersion}`,
+    `Display/Win32: scale=${diag.dpiScalePercent}% · handle=${diag.windowHandleSource} · setIcon=${diag.hasSetIcon} · applyMode=${diag.lastApplyMode}`,
+    `Taskbar State: enabled=${diag.enabled} · applied=${diag.applied} · windows=${diag.appliedWindowCount}/${diag.detectedWindowCount} · popouts=${diag.applyToPopouts}`,
+    `AppID Pattern: ${diag.appIdRedacted} (len=${diag.appIdLength}, rev=${diag.appIdRevision})`,
+    `Relaunch:      execExists=${diag.relaunchExecExists} · commandValid=${diag.relaunchCommandValid} · displayName=${diag.displayNameMode}`,
+    `Vault Path:    ${diag.vaultPathTraits}`,
+    `Icon Config:   ${iconModeSummary} · plan=${diag.iconPlanKind}`,
+    `Icon File:     ${diag.iconFileLabel} (${icoMeta})`,
+    `Icon Sync:     inSync=${diag.iconSpecInSync} (saved=${diag.savedSpecHash || "none"}, computed=${diag.computedSpecHash || "none"})`,
+    `Badge State:   source=${diag.badgeTextSource} · configuredLen=${diag.badgeConfiguredLen} · effectiveLen=${diag.badgeEffectiveLen} · shape=${diag.badgeShape} · bg=${diag.badgeBgColor} · fg=${diag.badgeFgColor}`,
+    `Base Icon:     extractSource=${diag.baseIconSource}`,
+    `Refresh Queue: runs=${diag.refreshCount} · lastTrigger=${diag.lastTrigger || "none"} · busy=${diag.isApplying} · queued=${diag.hasPendingRefresh} · lastDuration=${diag.lastRefreshDurationMs}ms`,
+    `Last Applied:  ${diag.lastAppliedAt || "never"}`,
+    `Last Error:    ${diag.lastError || "none"}`,
+  ];
+
+  return lines.join("\n");
 }

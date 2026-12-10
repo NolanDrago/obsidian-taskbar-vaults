@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   buildAsciiSlug,
   buildIconCacheSuffix,
@@ -7,14 +8,21 @@ import {
   buildVaultIdentity,
   deriveDefaultBadgeColor,
   deriveDefaultBadgeText,
+  describeVaultPathTraits,
   escapeWindowsQuotedArg,
+  formatDiagnosticsReport,
+  formatOsSummary,
   normalizeVaultPath,
+  redactAppIdForDiagnostics,
+  redactSensitivePaths,
 } from "../src/identity.ts";
 import {
   encodePngsToIco,
   extractLargestPngFromBuffer,
   icoBufferToPreviewDataUrl,
+  inspectIcoBuffer,
   isValidIcoBuffer,
+  normalizeHueRotate,
 } from "../src/icon-codec.ts";
 import {
   MESSAGES_BY_LOCALE,
@@ -263,4 +271,147 @@ test("buildIconCacheSuffix rotates AppUserModelID cleanly per icon file, default
   assert.ok(idA.appId.endsWith(".i1111aaaa"));
   assert.ok(idDef.appId.endsWith(".def"));
   assert.ok(idA.appId.length <= 128);
+});
+
+test("normalizeHueRotate wraps degrees cleanly into 0..359", () => {
+  assert.equal(normalizeHueRotate(0), 0);
+  assert.equal(normalizeHueRotate(360), 0);
+  assert.equal(normalizeHueRotate(-30), 330);
+  assert.equal(normalizeHueRotate(405.4), 45);
+  assert.equal(normalizeHueRotate(Number.NaN), 0);
+  assert.equal(normalizeHueRotate(undefined), 0);
+});
+
+test("inspectIcoBuffer reports frame count and sorted dimensions", () => {
+  const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+  const ico = encodePngsToIco([
+    { size: 256, png: fakePng },
+    { size: 16, png: fakePng },
+    { size: 48, png: fakePng },
+  ]);
+  const info = inspectIcoBuffer(ico);
+  assert.equal(info.valid, true);
+  assert.equal(info.frameCount, 3);
+  assert.deepEqual(info.sizes, [16, 48, 256]);
+
+  const invalid = inspectIcoBuffer(new Uint8Array([1, 2, 3]));
+  assert.equal(invalid.valid, false);
+  assert.equal(invalid.frameCount, 0);
+});
+
+test("diagnostics redaction strips vault names, local paths, and usernames", () => {
+  const id = buildVaultIdentity(
+    "My Secret Diary",
+    "C:\\Users\\Alice\\Documents\\My Secret Diary",
+    SYNTHETIC_EXEC,
+    "Personal Journal",
+    true,
+    buildIconCacheSuffix("vault-icon-deadbeef.ico", false, 1),
+  );
+
+  const redactedId = redactAppIdForDiagnostics(id.appId, id.hash8);
+  assert.equal(redactedId, `obsidian.vault.<vault>-${id.hash8}.ideadbeef.r1`);
+  assert.ok(!redactedId.includes("secret"));
+  assert.ok(!redactedId.includes("diary"));
+
+  const scrubbedErr = redactSensitivePaths(
+    'Failed reading C:\\Users\\Alice\\Vaults\\Diary\\vault-icon.ico for obsidian://open?vault=My%20Secret%20Diary',
+  );
+  assert.ok(!scrubbedErr.includes("Alice"));
+  assert.ok(!scrubbedErr.includes("Secret"));
+  assert.ok(scrubbedErr.includes("<path>"));
+  assert.ok(scrubbedErr.includes("obsidian://open?vault=<redacted>"));
+
+  const osDisplay = formatOsSummary("win32", "Windows 11 Home", "10.0.26200");
+  assert.equal(osDisplay, "Windows 11 Home (25H2, build 10.0.26200)");
+  assert.equal(formatOsSummary("win32", "", "10.0.22631"), "Windows 11 (23H2, build 10.0.22631)");
+  assert.equal(formatOsSummary("win32", "", "10.0.19045"), "Windows 10 (22H2, build 10.0.19045)");
+
+  const pathTraits = describeVaultPathTraits("C:\\Users\\Alice\\OneDrive\\個人筆記 Vault");
+  assert.ok(pathTraits.includes("local"));
+  assert.ok(pathTraits.includes("non-ascii"));
+  assert.ok(pathTraits.includes("spaces"));
+  assert.ok(pathTraits.includes("onedrive"));
+  assert.ok(!pathTraits.includes("Alice"));
+  assert.ok(!pathTraits.includes("個人筆記"));
+
+  const report = formatDiagnosticsReport({
+    pluginVersion: "1.1.0",
+    minAppVersion: "1.4.0",
+    obsidianVersion: "1.15.1",
+    electronVersion: "35.0.0",
+    chromiumVersion: "134.0.0.0",
+    platform: "win32",
+    arch: "x64",
+    osRelease: "10.0.26200",
+    osVersion: "Windows 11 Home",
+    osDisplay,
+    dpiScalePercent: 125,
+    supported: true,
+    enabled: true,
+    applied: true,
+    applyToPopouts: true,
+    appliedWindowCount: 2,
+    detectedWindowCount: 2,
+    windowHandleSource: "electronWindow",
+    hasSetIcon: true,
+    lastApplyMode: "direct",
+    appIdRedacted: redactedId,
+    appIdLength: id.appId.length,
+    appIdRevision: 1,
+    displayNameMode: "custom",
+    relaunchExecExists: true,
+    relaunchCommandValid: true,
+    vaultPathTraits: pathTraits,
+    iconMode: "obsidian-default",
+    obsidianOverlay: "auto-badge",
+    obsidianHueRotate: 140,
+    iconPlanKind: "auto-badge",
+    iconFileLabel: "vault-icon-deadbeef.ico",
+    iconExists: true,
+    iconValidIco: true,
+    iconSizeBytes: 24000,
+    iconFrameSummary: "7 (16..256px)",
+    iconSpecInSync: true,
+    savedSpecHash: "a1b2c3d4e5f6",
+    computedSpecHash: "a1b2c3d4e5f6",
+    badgeTextSource: "custom",
+    badgeConfiguredLen: 1,
+    badgeEffectiveLen: 1,
+    badgeShape: "rounded",
+    badgeBgColor: "#0d9488",
+    badgeFgColor: "#ffffff",
+    customIconExt: "none",
+    customImageFit: "contain",
+    baseIconSource: "pe-rsrc",
+    refreshCount: 3,
+    lastTrigger: "hue-shift",
+    isApplying: false,
+    hasPendingRefresh: false,
+    lastRefreshDurationMs: 18,
+    lastAppliedAt: "2026-12-10T12:00:00.000Z",
+    lastError: "",
+  });
+
+  assert.ok(!report.includes("Alice"));
+  assert.ok(!report.includes("Diary"));
+  assert.ok(!report.includes("C:\\"));
+  assert.ok(report.includes("Windows 11 Home (25H2, build 10.0.26200)"));
+  assert.ok(report.includes("win32/x64"));
+  assert.ok(report.includes("scale=125%"));
+  assert.ok(report.includes("handle=electronWindow"));
+  assert.ok(report.includes("applyMode=direct"));
+  assert.ok(report.includes("hue=140deg"));
+  assert.ok(report.includes("inSync=true"));
+  assert.ok(report.includes("frames=7 (16..256px)"));
+  assert.ok(report.includes("lastTrigger=hue-shift"));
+});
+
+test("package.json, manifest.json, and versions.json stay in sync", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+  const versions = JSON.parse(readFileSync(new URL("../versions.json", import.meta.url), "utf8"));
+
+  assert.equal(pkg.version, manifest.version);
+  assert.equal(versions[manifest.version], manifest.minAppVersion);
 });

@@ -1,5 +1,10 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
-import { deriveDefaultBadgeColor, deriveDefaultBadgeText } from "./identity.ts";
+import { normalizeHueRotate } from "./icon-codec.ts";
+import {
+  deriveDefaultBadgeColor,
+  deriveDefaultBadgeText,
+  formatDiagnosticsReport,
+} from "./identity.ts";
 import type TaskbarVaultsPlugin from "./main.ts";
 import {
   BADGE_COLOR_PRESETS,
@@ -78,6 +83,10 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       previewContainer.empty();
       this.renderPreviewCard(previewContainer);
     }
+    const diagPre = this.containerEl.querySelector<HTMLElement>(".tv-diagnostics-pre");
+    if (diagPre) {
+      diagPre.setText(formatDiagnosticsReport(this.plugin.getDiagnostics()));
+    }
   }
 
   display(): void {
@@ -89,11 +98,13 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
     const header = containerEl.createDiv({ cls: "tv-header" });
     const headerLeft = header.createDiv({ cls: "tv-header-left" });
+    const pluginVersion = this.plugin.getPluginVersion();
+    const minAppVersion = this.plugin.getMinAppVersion();
     headerLeft.createDiv({ cls: "tv-header-title", text: this.plugin.manifest.name });
     headerLeft.createSpan({
       cls: "tv-version-badge",
-      text: `v${this.plugin.manifest.version}`,
-      attr: { title: t.versionTooltip(this.plugin.manifest.version, this.plugin.manifest.minAppVersion) },
+      text: `v${pluginVersion}`,
+      attr: { title: t.versionTooltip(pluginVersion, minAppVersion) },
     });
 
     const langSelect = header.createEl("select", {
@@ -215,6 +226,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
   private renderPreviewCard(containerEl: HTMLElement): void {
     const t = this.plugin.t();
+    const identity = this.plugin.getVaultIdentity();
     const diag = this.plugin.getDiagnostics();
     const card = containerEl.createDiv({ cls: "tv-preview-card" });
 
@@ -287,7 +299,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
     const meta = left.createDiv({ cls: "tv-preview-meta" });
     const titleRow = meta.createDiv({ cls: "tv-preview-title-row" });
-    titleRow.createSpan({ cls: "tv-preview-title", text: diag.relaunchDisplayName });
+    titleRow.createSpan({ cls: "tv-preview-title", text: identity.relaunchDisplayName });
 
     const status = titleRow.createSpan({ cls: "tv-status" });
     const dot = status.createSpan({ cls: "tv-status-dot" });
@@ -309,7 +321,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       label.setText(t.statusPending);
     }
 
-    meta.createDiv({ cls: "tv-preview-sub", text: diag.appId });
+    meta.createDiv({ cls: "tv-preview-sub", text: identity.appId });
 
     const actions = card.createDiv({ cls: "tv-preview-actions" });
     const reapplyBtn = actions.createEl("button", {
@@ -325,6 +337,7 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
             regenerateIcon: true,
             notify: true,
             forceTaskbarRefresh: true,
+            trigger: "btn-reapply",
           }),
         )
         .then(() => {
@@ -335,6 +348,79 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
   private renderObsidianDefaultSection(containerEl: HTMLElement): void {
     const t = this.plugin.t();
+
+    const committedHue = normalizeHueRotate(this.plugin.settings.obsidianHueRotate);
+    const hueSetting = new Setting(containerEl)
+      .setClass("tv-hue-setting")
+      .setName(t.obsidianHueName)
+      .setDesc(t.obsidianHueDesc);
+
+    const hueWrap = hueSetting.controlEl.createDiv({ cls: "tv-hue-control" });
+    const slider = hueWrap.createEl("input", {
+      cls: "tv-hue-slider",
+      attr: {
+        type: "range",
+        min: "0",
+        max: "359",
+        step: "1",
+        value: String(committedHue),
+        "aria-label": t.obsidianHueName,
+      },
+    });
+    const valueEl = hueWrap.createSpan({
+      cls: "tv-hue-value",
+      text: `${committedHue}°`,
+    });
+    const resetHueBtn = hueWrap.createEl("button", {
+      cls: "tv-hue-reset-btn",
+      text: t.obsidianHueReset,
+      attr: { type: "button" },
+    });
+    resetHueBtn.disabled = committedHue === 0;
+
+    let baseCommittedHue = committedHue;
+
+    const applyLiveHuePreview = (nextHue: number) => {
+      valueEl.setText(`${nextHue}°`);
+      resetHueBtn.disabled = nextHue === 0;
+      if (this.plugin.settings.obsidianOverlay === "none") {
+        const previewImg = this.containerEl.querySelector<HTMLImageElement>(
+          ".tv-preview-slot .tv-icon-tile-img",
+        );
+        if (previewImg) {
+          const delta = (nextHue - baseCommittedHue + 360) % 360;
+          previewImg.style.filter = delta === 0 ? "" : `hue-rotate(${delta}deg)`;
+        }
+      }
+    };
+
+    const commitHue = async (nextHue: number) => {
+      const normalized = normalizeHueRotate(nextHue);
+      this.plugin.settings.obsidianHueRotate = normalized;
+      baseCommittedHue = normalized;
+      slider.value = String(normalized);
+      valueEl.setText(`${normalized}°`);
+      resetHueBtn.disabled = normalized === 0;
+      await this.plugin.saveSettings();
+      await this.plugin.refreshTaskbar({
+        regenerateIcon: true,
+        notify: false,
+        forceTaskbarRefresh: true,
+        trigger: "hue-shift",
+      });
+      this.refreshPreviewOnly();
+    };
+
+    slider.addEventListener("input", () => {
+      applyLiveHuePreview(Number(slider.value));
+    });
+    slider.addEventListener("change", () => {
+      void commitHue(Number(slider.value));
+    });
+    resetHueBtn.addEventListener("click", () => {
+      void commitHue(0);
+    });
+
     const setting = new Setting(containerEl)
       .setName(t.obsidianOverlayName)
       .setDesc(t.obsidianOverlayDesc);
@@ -614,24 +700,16 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     const details = containerEl.createEl("details", { cls: "tv-diagnostics" });
     details.createEl("summary", { text: t.diagSummary });
 
-    const lines = [
-      `Plugin Version:   v${diag.pluginVersion}`,
-      `Platform:         ${diag.platform} (supported=${diag.supported})`,
-      `Applied:          ${diag.applied} (windows=${diag.appliedWindowCount})`,
-      `AppUserModelID:   ${diag.appId}`,
-      `Display Name:     ${diag.relaunchDisplayName}`,
-      `Relaunch Command: ${diag.relaunchCommand}`,
-      `Icon Path:        ${diag.iconPath} (exists=${diag.iconExists})`,
-      `Last Applied:     ${diag.lastAppliedAt || "never"}`,
-      `Last Error:       ${diag.lastError || "none"}`,
-    ];
-    const report = lines.join("\n");
+    details.createDiv({ cls: "tv-diagnostics-note", text: t.diagPrivacyNote });
 
-    details.createEl("pre", { cls: "tv-diagnostics-pre", text: report });
+    const report = formatDiagnosticsReport(diag);
+    const preEl = details.createEl("pre", { cls: "tv-diagnostics-pre", text: report });
 
-    const copyBtn = details.createEl("button", { text: t.btnCopyDiag });
+    const copyBtn = details.createEl("button", { text: t.btnCopyDiag, attr: { type: "button" } });
     copyBtn.addEventListener("click", () => {
-      void navigator.clipboard.writeText(report).then(() => {
+      const latest = formatDiagnosticsReport(this.plugin.getDiagnostics());
+      preEl.setText(latest);
+      void navigator.clipboard.writeText(latest).then(() => {
         new Notice(this.plugin.t().noticeDiagCopied);
       });
     });

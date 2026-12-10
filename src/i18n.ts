@@ -44,6 +44,9 @@ export interface Messages {
   overlayNone: string;
   overlayCustomImage: string;
   overlayAutoBadge: string;
+  obsidianHueName: string;
+  obsidianHueDesc: string;
+  obsidianHueReset: string;
 
   // Auto badge controls
   badgeTextName: string;
@@ -84,6 +87,7 @@ export interface Messages {
 
   // Diagnostics
   diagSummary: string;
+  diagPrivacyNote: string;
   btnCopyDiag: string;
   noticeDiagCopied: string;
 
@@ -182,12 +186,15 @@ const EN_MESSAGES: Messages = {
   modeCustomTitle: "Custom image",
   modeCustomDesc: "Use any .ico, .png, .jpg, .webp, or .svg file.",
   modeDefaultTitle: "Obsidian default",
-  modeDefaultDesc: "Keep the Obsidian icon, optionally with a top-right corner image or badge.",
+  modeDefaultDesc: "Keep the Obsidian icon, with optional color tinting and top-right overlay.",
   obsidianOverlayName: "Top-right overlay",
   obsidianOverlayDesc: "Overlay a custom image or badge transparently on the top-right corner of the Obsidian icon.",
   overlayNone: "None",
   overlayCustomImage: "Custom image",
   overlayAutoBadge: "Badge",
+  obsidianHueName: "Icon hue shift",
+  obsidianHueDesc: "Rotate the Obsidian crystal's color (0°–359°) without tinting any top-right overlay.",
+  obsidianHueReset: "Reset",
 
   badgeTextName: "Badge text",
   badgeTextDesc: "1–2 letters, a CJK character, or a single emoji. Leave empty to derive automatically.",
@@ -225,7 +232,8 @@ const EN_MESSAGES: Messages = {
   resetDesc: "Restore the default auto-generated badge and taskbar preferences for this vault.",
   btnResetDefaults: "Reset defaults",
 
-  diagSummary: "Diagnostics & Win32 properties",
+  diagSummary: "Diagnostics (privacy-safe)",
+  diagPrivacyNote: "Local file paths, usernames, and vault names are omitted—safe to paste directly into GitHub issues.",
   btnCopyDiag: "Copy diagnostics",
   noticeDiagCopied: "Diagnostics copied to clipboard.",
 
@@ -276,12 +284,15 @@ const ZH_HANS_MESSAGES: Messages = {
   modeCustomTitle: "自定义图片",
   modeCustomDesc: "使用任意 .ico、.png、.jpg、.webp 或 .svg 文件。",
   modeDefaultTitle: "Obsidian 默认",
-  modeDefaultDesc: "保留原版 Obsidian 图标，可选在右上角叠加自定义图片或徽章。",
+  modeDefaultDesc: "保留原版 Obsidian 图标，支持色相调色与右上角叠加。",
   obsidianOverlayName: "右上角叠加",
   obsidianOverlayDesc: "在 Obsidian 紫晶图标的右上角纯透明叠加自定义图片或徽章。",
   overlayNone: "无（纯原版）",
   overlayCustomImage: "自定义图片",
   overlayAutoBadge: "徽章",
+  obsidianHueName: "图标色相旋转",
+  obsidianHueDesc: "旋转 Obsidian 紫晶底图的色相（0°–359°），不影响右上角叠加图案。",
+  obsidianHueReset: "重置",
 
   badgeTextName: "徽章文字",
   badgeTextDesc: "支持 1–2 个字母、单个汉字或 Emoji，留空则根据仓库名自动生成。",
@@ -319,7 +330,8 @@ const ZH_HANS_MESSAGES: Messages = {
   resetDesc: "清除自定义图片并恢复本仓库的默认徽章与任务栏设置。",
   btnResetDefaults: "恢复默认",
 
-  diagSummary: "诊断信息与 Win32 属性",
+  diagSummary: "诊断信息（已脱敏）",
+  diagPrivacyNote: "已省略本机路径、用户名和仓库名称，可直接安全粘贴到 GitHub Issue。",
   btnCopyDiag: "复制诊断信息",
   noticeDiagCopied: "已复制诊断信息到剪贴板。",
 
@@ -370,12 +382,15 @@ const ZH_HANT_MESSAGES: Messages = {
   modeCustomTitle: "自訂圖片",
   modeCustomDesc: "使用任意 .ico、.png、.jpg、.webp 或 .svg 檔案。",
   modeDefaultTitle: "Obsidian 預設",
-  modeDefaultDesc: "保留原版 Obsidian 圖示，可選擇在右上角疊加自訂圖片或徽章。",
+  modeDefaultDesc: "保留 Obsidian 圖示，可選擇色相調色及右上角疊加圖片或徽章。",
   obsidianOverlayName: "右上角疊加",
   obsidianOverlayDesc: "在 Obsidian 紫晶圖示的右上角純透明疊加自訂圖片或徽章。",
   overlayNone: "無（純原版）",
   overlayCustomImage: "自訂圖片",
   overlayAutoBadge: "徽章",
+  obsidianHueName: "圖示色相旋轉",
+  obsidianHueDesc: "旋轉 Obsidian 水晶的色相（0°–359°），不影響右上角疊加內容。",
+  obsidianHueReset: "重設",
 
   badgeTextName: "徽章文字",
   badgeTextDesc: "支援 1–2 個字母、單個中文字或 Emoji，留空則依 Vault 名稱自動產生。",
@@ -413,7 +428,8 @@ const ZH_HANT_MESSAGES: Messages = {
   resetDesc: "清除自訂圖片並還原本 Vault 的預設徽章與工作列偏好。",
   btnResetDefaults: "重設為預設值",
 
-  diagSummary: "診斷資訊與 Win32 屬性",
+  diagSummary: "診斷資訊（已脫敏）",
+  diagPrivacyNote: "已省略本機路徑、使用者名稱與 Vault 名稱，可直接安全貼上 GitHub Issue。",
   btnCopyDiag: "複製診斷資訊",
   noticeDiagCopied: "已複製診斷資訊到剪貼簿。",
 

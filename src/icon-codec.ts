@@ -183,6 +183,30 @@ export function isValidIcoBuffer(buf: Uint8Array): boolean {
   return true;
 }
 
+export interface IcoInspection {
+  valid: boolean;
+  frameCount: number;
+  sizes: number[];
+}
+
+/**
+ * Inspects an ICO buffer and returns validity, frame count, and sorted frame dimensions.
+ */
+export function inspectIcoBuffer(buf: Uint8Array): IcoInspection {
+  if (!isValidIcoBuffer(buf)) {
+    return { valid: false, frameCount: 0, sizes: [] };
+  }
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const count = view.getUint16(4, true);
+  const sizes: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const rawW = view.getUint8(6 + i * 16);
+    sizes.push(rawW === 0 ? 256 : rawW);
+  }
+  sizes.sort((a, b) => a - b);
+  return { valid: true, frameCount: count, sizes };
+}
+
 function uint8ToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
@@ -377,20 +401,79 @@ function drawFallbackCrystal(
   ctx.restore();
 }
 
+export function normalizeHueRotate(degrees: number | undefined): number {
+  if (typeof degrees !== "number" || !Number.isFinite(degrees)) {
+    return 0;
+  }
+  const normalized = Math.round(degrees) % 360;
+  return normalized < 0 ? normalized + 360 : normalized;
+}
+
+function drawObsidianBase(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  boxSize: number,
+  baseImg: HTMLImageElement | null,
+  hueRotateDeg: number = 0,
+): void {
+  const hue = normalizeHueRotate(hueRotateDeg);
+  ctx.save();
+  if (hue !== 0) {
+    ctx.filter = `hue-rotate(${hue}deg)`;
+  }
+  if (baseImg) {
+    drawImageFitted(ctx, baseImg, x, y, boxSize, "contain");
+  } else {
+    drawFallbackCrystal(ctx, x, y, boxSize);
+  }
+  ctx.restore();
+}
+
 function drawCornerOverlayBase(
   ctx: CanvasRenderingContext2D,
   size: number,
   baseImg: HTMLImageElement | null,
+  hueRotateDeg: number = 0,
 ): void {
   const baseSize = size * 0.8;
   const baseX = size * 0.02;
   const baseY = size - baseSize - size * 0.02;
+  drawObsidianBase(ctx, baseX, baseY, baseSize, baseImg, hueRotateDeg);
+}
 
-  if (baseImg) {
-    drawImageFitted(ctx, baseImg, baseX, baseY, baseSize, "contain");
-  } else {
-    drawFallbackCrystal(ctx, baseX, baseY, baseSize);
+/**
+ * Generates a full-size hue-shifted Obsidian .ico across all standard Windows taskbar resolutions.
+ */
+export async function generateTintedObsidianIco(
+  baseIconPng: Uint8Array | null,
+  hueRotateDeg: number,
+  sizes: readonly number[] = STANDARD_ICO_SIZES,
+): Promise<Uint8Array> {
+  const baseImg = await loadOptionalBaseIcon(baseIconPng);
+  const hue = normalizeHueRotate(hueRotateDeg);
+
+  const frames: IcoFrame[] = [];
+  for (const size of sizes) {
+    const canvas = createEl("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("2D canvas context unavailable");
+    }
+
+    ctx.clearRect(0, 0, size, size);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    drawObsidianBase(ctx, 0, 0, size, baseImg, hue);
+
+    const png = await canvasToPngBytes(canvas);
+    frames.push({ size, png });
   }
+
+  return encodePngsToIco(frames);
 }
 
 function getCornerOverlayRect(size: number): { x: number; y: number; box: number } {
@@ -444,6 +527,7 @@ export async function imageBlobToIco(
   sizes: readonly number[] = STANDARD_ICO_SIZES,
   layout: IconLayout = "full",
   baseIconPng?: Uint8Array | null,
+  baseHueRotateDeg: number = 0,
 ): Promise<Uint8Array> {
   const img = await loadImageFromBlob(blob);
   const srcW = img.naturalWidth || img.width;
@@ -469,7 +553,7 @@ export async function imageBlobToIco(
     ctx.imageSmoothingQuality = "high";
 
     if (layout === "corner-overlay") {
-      drawCornerOverlayBase(ctx, size, baseImg);
+      drawCornerOverlayBase(ctx, size, baseImg, baseHueRotateDeg);
       const { x, y, box } = getCornerOverlayRect(size);
       drawImageFitted(ctx, img, x, y, box, fitMode);
     } else {
@@ -589,6 +673,7 @@ export async function generateBadgeIco(
   sizes: readonly number[] = STANDARD_ICO_SIZES,
   layout: IconLayout = "full",
   baseIconPng?: Uint8Array | null,
+  baseHueRotateDeg: number = 0,
 ): Promise<Uint8Array> {
   const baseImg = layout === "corner-overlay" ? await loadOptionalBaseIcon(baseIconPng) : null;
 
@@ -607,7 +692,7 @@ export async function generateBadgeIco(
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
 
-      drawCornerOverlayBase(ctx, size, baseImg);
+      drawCornerOverlayBase(ctx, size, baseImg, baseHueRotateDeg);
       const { x, y, box } = getCornerOverlayRect(size);
       const oversampledSize = Math.max(32, Math.round(box * 2));
       const badgeCanvas = renderBadgeCanvas(oversampledSize, text, bgColor, fgColor, shape);

@@ -1,6 +1,11 @@
 import * as fs from "node:fs";
 import { extractLargestPngFromBuffer } from "./icon-codec.ts";
-import type { VaultIdentity } from "./types.ts";
+import type {
+  BaseIconExtractSource,
+  LastApplyMode,
+  VaultIdentity,
+  WindowHandleSource,
+} from "./types.ts";
 
 export interface ElectronAppDetailsOptions {
   appId?: string;
@@ -24,8 +29,23 @@ declare const require: ((id: string) => unknown) | undefined;
 
 const lastAppliedIconByWindow = new WeakMap<Window, string>();
 const lastAppliedAppIdByWindow = new WeakMap<Window, string>();
+let lastWindowHandleSource: WindowHandleSource = "none";
+let lastWindowHasSetIcon = false;
+let lastWindowApplyMode: LastApplyMode = "none";
 const TASKBAR_BOUNCE_DELAY_MS = 280;
 const FILE_ICON_TIMEOUT_MS = 3000;
+
+export function getLastWin32BridgeInfo(): {
+  windowHandleSource: WindowHandleSource;
+  hasSetIcon: boolean;
+  lastApplyMode: LastApplyMode;
+} {
+  return {
+    windowHandleSource: lastWindowHandleSource,
+    hasSetIcon: lastWindowHasSetIcon,
+    lastApplyMode: lastWindowApplyMode,
+  };
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -54,6 +74,8 @@ export function isWindowsPlatform(): boolean {
 export function resolveElectronWindow(win: Window): ElectronBrowserWindowLike | null {
   const aware = win as ElectronAwareWindow;
   if (aware.electronWindow && typeof aware.electronWindow.setAppDetails === "function") {
+    lastWindowHandleSource = "electronWindow";
+    lastWindowHasSetIcon = typeof aware.electronWindow.setIcon === "function";
     return aware.electronWindow;
   }
 
@@ -65,6 +87,8 @@ export function resolveElectronWindow(win: Window): ElectronBrowserWindowLike | 
       };
       const bw = remote?.getCurrentWindow?.();
       if (bw && typeof bw.setAppDetails === "function") {
+        lastWindowHandleSource = "@electron/remote";
+        lastWindowHasSetIcon = typeof bw.setIcon === "function";
         return bw;
       }
     } catch {
@@ -77,6 +101,8 @@ export function resolveElectronWindow(win: Window): ElectronBrowserWindowLike | 
       };
       const bw = electron?.remote?.getCurrentWindow?.();
       if (bw && typeof bw.setAppDetails === "function") {
+        lastWindowHandleSource = "electron.remote";
+        lastWindowHasSetIcon = typeof bw.setIcon === "function";
         return bw;
       }
     } catch {
@@ -189,13 +215,21 @@ function extractPngFromPeResourceSection(execPath: string): Uint8Array | null {
 
 let cachedExecPath = "";
 let cachedExecIconPng: Uint8Array | null = null;
+let cachedExecIconSource: BaseIconExtractSource = "untested";
+
+export function getLastBaseIconExtractSource(): BaseIconExtractSource {
+  return cachedExecIconSource;
+}
 
 /**
  * Extracts the host Obsidian executable's own icon as PNG bytes for corner-overlay composition.
  * Prefers the crisp 256x256 PNG inside the PE `.rsrc` section, falling back to Electron's getFileIcon.
  */
 export async function extractExecutableIconPng(execPath?: string): Promise<Uint8Array | null> {
-  if (!execPath || !fs.existsSync(execPath)) return null;
+  if (!execPath || !fs.existsSync(execPath)) {
+    cachedExecIconSource = "none";
+    return null;
+  }
   if (cachedExecPath === execPath && cachedExecIconPng) {
     return cachedExecIconPng;
   }
@@ -204,6 +238,7 @@ export async function extractExecutableIconPng(execPath?: string): Promise<Uint8
   if (pePng) {
     cachedExecPath = execPath;
     cachedExecIconPng = pePng;
+    cachedExecIconSource = "pe-rsrc";
     return pePng;
   }
 
@@ -218,6 +253,7 @@ export async function extractExecutableIconPng(execPath?: string): Promise<Uint8
         copy.set(buf);
         cachedExecPath = execPath;
         cachedExecIconPng = copy;
+        cachedExecIconSource = "electron-native";
         return copy;
       }
     }
@@ -225,6 +261,7 @@ export async function extractExecutableIconPng(execPath?: string): Promise<Uint8
     // Fall through to null (caller uses procedural fallback)
   }
 
+  cachedExecIconSource = "none";
   return null;
 }
 
@@ -364,6 +401,7 @@ export async function applyIdentityToWindows(
   // Only bounce through a temporary AppID when staying on the same AppID;
   // switching to a distinct AppID already gives Windows 11 Explorer a clean cache slot.
   const shouldBounce = Boolean(anySameAppId && (forceTaskbarRefresh || anyIconChanged));
+  lastWindowApplyMode = shouldBounce ? "bounce" : "direct";
 
   const finalDetails = buildAppDetails(identity, effectiveIconPath);
 
@@ -404,6 +442,10 @@ export async function applyIdentityToWindows(
     } catch (err) {
       if (!firstError) firstError = err instanceof Error ? err.message : String(err);
     }
+  }
+
+  if (okCount > 0) {
+    lastWindowApplyMode = shouldBounce ? "bounce" : "direct";
   }
 
   return { okCount, firstError };

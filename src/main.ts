@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { FileSystemAdapter, Notice, Plugin, WorkspaceWindow } from "obsidian";
+import { apiVersion, FileSystemAdapter, Notice, Plugin, WorkspaceWindow } from "obsidian";
 import {
   generateBadgeIco,
+  generateTintedObsidianIco,
   icoBufferToImageBlob,
   icoBufferToPreviewDataUrl,
   imageBlobToIco,
+  inspectIcoBuffer,
   isValidIcoBuffer,
+  normalizeHueRotate,
   STANDARD_ICO_SIZES,
 } from "./icon-codec.ts";
 import { getMessages, type Messages } from "./i18n.ts";
@@ -16,6 +20,10 @@ import {
   buildVaultIdentity,
   deriveDefaultBadgeColor,
   deriveDefaultBadgeText,
+  describeVaultPathTraits,
+  formatOsSummary,
+  redactAppIdForDiagnostics,
+  redactSensitivePaths,
 } from "./identity.ts";
 import { TaskbarVaultsSettingTab } from "./settings.ts";
 import {
@@ -29,6 +37,8 @@ import {
   applyIdentityToWindow,
   applyIdentityToWindows,
   extractExecutableIconPng,
+  getLastBaseIconExtractSource,
+  getLastWin32BridgeInfo,
   isWindowsPlatform,
   resetWindowIdentity,
 } from "./win-taskbar.ts";
@@ -39,10 +49,14 @@ const CUSTOM_SOURCE_FILENAME = "custom-source.bin";
 const CUSTOM_ICO_BACKUP_FILENAME = "custom-icon.ico";
 const APPLY_WATCHDOG_MS = 15000;
 
+declare const __PLUGIN_VERSION__: string | undefined;
+declare const __MIN_APP_VERSION__: string | undefined;
+
 export interface RefreshTaskbarOptions {
   regenerateIcon?: boolean;
   notify?: boolean;
   forceTaskbarRefresh?: boolean;
+  trigger?: string;
 }
 
 export default class TaskbarVaultsPlugin extends Plugin {
@@ -54,6 +68,9 @@ export default class TaskbarVaultsPlugin extends Plugin {
   private applied = false;
   private isApplying = false;
   private applyingStartedAt = 0;
+  private refreshCount = 0;
+  private lastTrigger = "";
+  private lastRefreshDurationMs = 0;
   private pendingRefresh: RefreshTaskbarOptions | null = null;
 
   async onload(): Promise<void> {
@@ -69,6 +86,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
           regenerateIcon: true,
           notify: true,
           forceTaskbarRefresh: true,
+          trigger: "cmd-reapply",
         });
       },
     });
@@ -105,11 +123,21 @@ export default class TaskbarVaultsPlugin extends Plugin {
     );
 
     // First pass during onload for fast taskbar grouping on startup
-    await this.refreshTaskbar({ regenerateIcon: false, notify: false, forceTaskbarRefresh: false });
+    await this.refreshTaskbar({
+      regenerateIcon: false,
+      notify: false,
+      forceTaskbarRefresh: false,
+      trigger: "startup",
+    });
 
     // Second reinforcement pass after workspace layout settles
     this.app.workspace.onLayoutReady(() => {
-      void this.refreshTaskbar({ regenerateIcon: false, notify: false, forceTaskbarRefresh: false });
+      void this.refreshTaskbar({
+        regenerateIcon: false,
+        notify: false,
+        forceTaskbarRefresh: false,
+        trigger: "layout-ready",
+      });
     });
   }
 
@@ -155,6 +183,18 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
   t(): Messages {
     return getMessages(this.settings.language);
+  }
+
+  getPluginVersion(): string {
+    return typeof __PLUGIN_VERSION__ === "string" && __PLUGIN_VERSION__.trim()
+      ? __PLUGIN_VERSION__
+      : this.manifest.version;
+  }
+
+  getMinAppVersion(): string {
+    return typeof __MIN_APP_VERSION__ === "string" && __MIN_APP_VERSION__.trim()
+      ? __MIN_APP_VERSION__
+      : this.manifest.minAppVersion;
   }
 
   getVaultBasePath(): string {
@@ -287,7 +327,10 @@ export default class TaskbarVaultsPlugin extends Plugin {
     const badge = this.getEffectiveBadgeParams();
     const payload = JSON.stringify({
       kind: plan.kind,
-      layout: plan.kind === "obsidian-default" ? "none" : plan.layout,
+      layout: plan.kind === "obsidian-default" || plan.kind === "obsidian-tinted" ? "full" : plan.layout,
+      obsidianHueRotate: this.settings.iconMode === "obsidian-default"
+        ? normalizeHueRotate(this.settings.obsidianHueRotate)
+        : 0,
       badgeText: badge.text,
       badgeBg: badge.bg,
       badgeFg: badge.fg,
@@ -345,6 +388,9 @@ export default class TaskbarVaultsPlugin extends Plugin {
     if (this.settings.iconMode !== "obsidian-default") {
       return false;
     }
+    if (normalizeHueRotate(this.settings.obsidianHueRotate) !== 0) {
+      return false;
+    }
     if (this.settings.obsidianOverlay === "none") {
       return true;
     }
@@ -356,14 +402,19 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
   private getEffectiveIconPlan():
     | { kind: "obsidian-default" }
+    | { kind: "obsidian-tinted"; hueRotateDeg: number }
     | { kind: "custom-image"; layout: "full" | "corner-overlay" }
     | { kind: "auto-badge"; layout: "full" | "corner-overlay" } {
     if (this.settings.iconMode === "obsidian-default") {
-      if (this.settings.obsidianOverlay === "custom-image") {
+      const hue = normalizeHueRotate(this.settings.obsidianHueRotate);
+      if (this.settings.obsidianOverlay === "custom-image" && this.hasCustomIconStored()) {
         return { kind: "custom-image", layout: "corner-overlay" };
       }
       if (this.settings.obsidianOverlay === "auto-badge") {
         return { kind: "auto-badge", layout: "corner-overlay" };
+      }
+      if (hue !== 0) {
+        return { kind: "obsidian-tinted", hueRotateDeg: hue };
       }
       return { kind: "obsidian-default" };
     }
@@ -381,8 +432,8 @@ export default class TaskbarVaultsPlugin extends Plugin {
     return `data:image/png;base64,${base64}`;
   }
 
-  private async getObsidianBaseIconPng(layout: "full" | "corner-overlay"): Promise<Uint8Array | null> {
-    if (layout !== "corner-overlay") {
+  private async getObsidianBaseIconPng(needsBase: boolean): Promise<Uint8Array | null> {
+    if (!needsBase) {
       return null;
     }
     const execPath = typeof process !== "undefined" ? process.execPath : "";
@@ -410,6 +461,24 @@ export default class TaskbarVaultsPlugin extends Plugin {
       Boolean(this.settings.activeIconSpecHash) &&
       this.settings.activeIconSpecHash === specHash;
     const needsRebuild = forceRegenerate || !hasCurrentHashed || !specMatches;
+    const baseHue = this.settings.iconMode === "obsidian-default"
+      ? normalizeHueRotate(this.settings.obsidianHueRotate)
+      : 0;
+
+    if (plan.kind === "obsidian-tinted") {
+      if (needsRebuild) {
+        const basePng = await this.getObsidianBaseIconPng(true);
+        const icoBytes = await generateTintedObsidianIco(
+          basePng,
+          plan.hueRotateDeg,
+          STANDARD_ICO_SIZES,
+        );
+        const written = this.writeVersionedActiveIcon(icoBytes, specHash);
+        await this.saveSettings();
+        return written;
+      }
+      return fs.existsSync(currentPath) ? currentPath : undefined;
+    }
 
     if (plan.kind === "custom-image") {
       const sourcePath = this.getCustomSourcePath();
@@ -418,13 +487,14 @@ export default class TaskbarVaultsPlugin extends Plugin {
       if (sourcePath && fs.existsSync(sourcePath) && needsRebuild) {
         const raw = fs.readFileSync(sourcePath);
         const blob = new Blob([raw]);
-        const basePng = await this.getObsidianBaseIconPng(plan.layout);
+        const basePng = await this.getObsidianBaseIconPng(plan.layout === "corner-overlay");
         const icoBytes = await imageBlobToIco(
           blob,
           this.settings.customImageFit,
           STANDARD_ICO_SIZES,
           plan.layout,
           basePng,
+          baseHue,
         );
         const written = this.writeVersionedActiveIcon(icoBytes, specHash);
         await this.saveSettings();
@@ -438,13 +508,14 @@ export default class TaskbarVaultsPlugin extends Plugin {
         if (plan.layout === "corner-overlay") {
           const blob = icoBufferToImageBlob(rawIco);
           if (blob) {
-            const basePng = await this.getObsidianBaseIconPng("corner-overlay");
+            const basePng = await this.getObsidianBaseIconPng(true);
             finalIco = await imageBlobToIco(
               blob,
               this.settings.customImageFit,
               STANDARD_ICO_SIZES,
               "corner-overlay",
               basePng,
+              baseHue,
             );
           }
         }
@@ -454,14 +525,6 @@ export default class TaskbarVaultsPlugin extends Plugin {
       }
 
       if (!this.hasCustomIconStored()) {
-        if (plan.layout === "corner-overlay") {
-          if (this.settings.activeIconFilename || this.settings.activeIconSpecHash) {
-            this.settings.activeIconFilename = "";
-            this.settings.activeIconSpecHash = "";
-            await this.saveSettings();
-          }
-          return undefined;
-        }
         // Full custom-image mode with no image uploaded yet: fall back to generating a clean auto-badge
       } else if (hasCurrentHashed) {
         return currentPath;
@@ -470,7 +533,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
     if (needsRebuild) {
       const { text, bg, fg } = this.getEffectiveBadgeParams();
-      const basePng = await this.getObsidianBaseIconPng(plan.layout);
+      const basePng = await this.getObsidianBaseIconPng(plan.layout === "corner-overlay");
       const icoBytes = await generateBadgeIco(
         text,
         bg,
@@ -479,6 +542,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
         STANDARD_ICO_SIZES,
         plan.layout,
         basePng,
+        baseHue,
       );
       const written = this.writeVersionedActiveIcon(icoBytes, specHash);
       await this.saveSettings();
@@ -502,7 +566,8 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
     const useCornerOverlay = this.settings.iconMode === "obsidian-default";
     const layout: "full" | "corner-overlay" = useCornerOverlay ? "corner-overlay" : "full";
-    const basePng = await this.getObsidianBaseIconPng(layout);
+    const baseHue = useCornerOverlay ? normalizeHueRotate(this.settings.obsidianHueRotate) : 0;
+    const basePng = await this.getObsidianBaseIconPng(useCornerOverlay);
 
     let finalIco: Uint8Array;
     if (lowerName.endsWith(".ico")) {
@@ -521,6 +586,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
             STANDARD_ICO_SIZES,
             "corner-overlay",
             basePng,
+            baseHue,
           );
         }
       }
@@ -531,6 +597,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
         STANDARD_ICO_SIZES,
         layout,
         basePng,
+        baseHue,
       );
       fs.writeFileSync(sourcePath, rawBuf);
       this.removeFileQuietly(icoBackupPath);
@@ -551,6 +618,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
       regenerateIcon: false,
       notify: true,
       forceTaskbarRefresh: true,
+      trigger: "import-icon",
     });
   }
 
@@ -665,6 +733,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
           regenerateIcon: Boolean(prev?.regenerateIcon || options?.regenerateIcon),
           notify: Boolean(prev?.notify || options?.notify),
           forceTaskbarRefresh: Boolean(prev?.forceTaskbarRefresh || options?.forceTaskbarRefresh),
+          trigger: options?.trigger ?? prev?.trigger,
         };
         return;
       }
@@ -673,7 +742,10 @@ export default class TaskbarVaultsPlugin extends Plugin {
     }
 
     this.isApplying = true;
-    this.applyingStartedAt = Date.now();
+    const startedAt = Date.now();
+    this.applyingStartedAt = startedAt;
+    this.refreshCount += 1;
+    this.lastTrigger = options?.trigger ?? "refresh";
     try {
       const regenerateIcon = options?.regenerateIcon ?? false;
       const notify = options?.notify ?? false;
@@ -748,6 +820,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
         new Notice(this.t().noticeError(msg));
       }
     } finally {
+      this.lastRefreshDurationMs = Date.now() - startedAt;
       this.isApplying = false;
       this.applyingStartedAt = 0;
       const queued = this.pendingRefresh;
@@ -772,6 +845,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
       regenerateIcon: true,
       notify: false,
       forceTaskbarRefresh: true,
+      trigger: "reset-cache",
     });
     if (notify) {
       if (this.applied) {
@@ -800,32 +874,148 @@ export default class TaskbarVaultsPlugin extends Plugin {
       regenerateIcon: true,
       notify: true,
       forceTaskbarRefresh: true,
+      trigger: "reset-defaults",
     });
   }
 
   getDiagnostics(): TaskbarDiagnostics {
     const identity = this.getVaultIdentity();
+    const plan = this.getEffectiveIconPlan();
     const pureDefault = this.usesPureObsidianIcon();
-    const iconPath = pureDefault
-      ? `${process.execPath},0`
-      : this.getActiveIconPath();
-    const iconExists = pureDefault
-      ? Boolean(process.execPath && fs.existsSync(process.execPath))
-      : Boolean(iconPath && fs.existsSync(iconPath));
+    const execPath = typeof process !== "undefined" ? process.execPath : "";
+    const execExists = Boolean(execPath && fs.existsSync(execPath));
+
+    let iconFileLabel = "<obsidian-exe>";
+    let iconExists = execExists;
+    let iconValidIco: boolean | null = null;
+    let iconSizeBytes = 0;
+    let iconFrameSummary = "";
+
+    if (!pureDefault) {
+      const activePath = this.getActiveIconPath();
+      iconFileLabel = activePath ? path.basename(activePath) : "<none>";
+      iconExists = Boolean(activePath && fs.existsSync(activePath));
+      if (iconExists && activePath) {
+        try {
+          const buf = fs.readFileSync(activePath);
+          iconSizeBytes = buf.byteLength;
+          const info = inspectIcoBuffer(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+          iconValidIco = info.valid;
+          if (info.valid && info.sizes.length > 0) {
+            const minDim = info.sizes[0];
+            const maxDim = info.sizes[info.sizes.length - 1];
+            iconFrameSummary =
+              minDim === maxDim
+                ? `${info.frameCount} (${minDim}px)`
+                : `${info.frameCount} (${minDim}..${maxDim}px)`;
+          }
+        } catch {
+          iconValidIco = false;
+        }
+      }
+    }
+
+    const computedSpecHash = pureDefault ? "" : this.computeIconSpecHash();
+    const savedSpecHash = this.settings.activeIconSpecHash || "";
+    const iconSpecInSync = pureDefault
+      ? !savedSpecHash
+      : Boolean(savedSpecHash && savedSpecHash === computedSpecHash);
+
+    const badge = this.getEffectiveBadgeParams();
+    const trimmedConfiguredBadge = this.settings.badgeText.trim();
+    const customExt = this.settings.customIconSourceName
+      ? path.extname(this.settings.customIconSourceName).toLowerCase() || "<no-ext>"
+      : "none";
+
+    const versions = typeof process !== "undefined" ? process.versions : undefined;
+    const platform = typeof process !== "undefined" ? process.platform : "unknown";
+    const arch = typeof process !== "undefined" ? process.arch : "unknown";
+    let osRelease = "unknown";
+    let osVersion = "";
+    try {
+      osRelease = os.release();
+    } catch {
+      osRelease = "unknown";
+    }
+    try {
+      if (typeof os.version === "function") {
+        osVersion = os.version();
+      }
+    } catch {
+      osVersion = "";
+    }
+
+    const osDisplay = formatOsSummary(platform, osVersion, osRelease);
+    const dpr =
+      typeof window !== "undefined" &&
+      typeof window.devicePixelRatio === "number" &&
+      Number.isFinite(window.devicePixelRatio) &&
+      window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1;
+    const dpiScalePercent = Math.round(dpr * 100);
+    const bridgeInfo = getLastWin32BridgeInfo();
+    const detectedWindowCount = this.getTargetWindows(this.settings.applyToPopouts).length;
 
     return {
-      pluginVersion: this.manifest.version,
-      platform: typeof process !== "undefined" ? process.platform : "unknown",
+      pluginVersion: this.getPluginVersion(),
+      minAppVersion: this.getMinAppVersion(),
+      obsidianVersion: typeof apiVersion === "string" && apiVersion ? apiVersion : "unknown",
+      electronVersion: versions?.electron ?? "unknown",
+      chromiumVersion: versions?.chrome ?? "unknown",
+      platform,
+      arch,
+      osRelease,
+      osVersion,
+      osDisplay,
+      dpiScalePercent,
       supported: isWindowsPlatform(),
+      enabled: this.settings.enabled,
       applied: this.applied,
-      appId: identity.appId,
-      relaunchCommand: identity.relaunchCommand,
-      relaunchDisplayName: identity.relaunchDisplayName,
-      iconPath,
-      iconExists,
+      applyToPopouts: this.settings.applyToPopouts,
       appliedWindowCount: this.appliedWindowCount,
+      detectedWindowCount,
+      windowHandleSource: bridgeInfo.windowHandleSource,
+      hasSetIcon: bridgeInfo.hasSetIcon,
+      lastApplyMode: bridgeInfo.lastApplyMode,
+      appIdRedacted: redactAppIdForDiagnostics(identity.appId, identity.hash8),
+      appIdLength: identity.appId.length,
+      appIdRevision: Number.isFinite(this.settings.appIdRevision)
+        ? Math.max(0, Math.floor(this.settings.appIdRevision))
+        : 0,
+      displayNameMode: this.settings.displayNameOverride.trim() ? "custom" : "default",
+      relaunchExecExists: execExists,
+      relaunchCommandValid:
+        identity.relaunchCommand.includes("obsidian://open?vault=") && execExists,
+      vaultPathTraits: describeVaultPathTraits(this.getVaultBasePath()),
+      iconMode: this.settings.iconMode,
+      obsidianOverlay: this.settings.obsidianOverlay,
+      obsidianHueRotate: normalizeHueRotate(this.settings.obsidianHueRotate),
+      iconPlanKind: plan.kind,
+      iconFileLabel,
+      iconExists,
+      iconValidIco,
+      iconSizeBytes,
+      iconFrameSummary,
+      iconSpecInSync,
+      savedSpecHash,
+      computedSpecHash,
+      badgeTextSource: trimmedConfiguredBadge ? "custom" : "auto",
+      badgeConfiguredLen: Array.from(trimmedConfiguredBadge).length,
+      badgeEffectiveLen: Array.from(badge.text).length,
+      badgeShape: this.settings.badgeShape,
+      badgeBgColor: badge.bg,
+      badgeFgColor: badge.fg,
+      customIconExt: customExt,
+      customImageFit: this.settings.customImageFit,
+      baseIconSource: getLastBaseIconExtractSource(),
+      refreshCount: this.refreshCount,
+      lastTrigger: this.lastTrigger,
+      isApplying: this.isApplying,
+      hasPendingRefresh: this.pendingRefresh !== null,
+      lastRefreshDurationMs: this.lastRefreshDurationMs,
       lastAppliedAt: this.lastAppliedAt,
-      lastError: this.lastError,
+      lastError: redactSensitivePaths(this.lastError),
     };
   }
 }

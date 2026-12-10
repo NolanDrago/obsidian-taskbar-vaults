@@ -1,8 +1,10 @@
 import esbuild from "esbuild";
+import { readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import process from "node:process";
 
 const bareBuiltins = builtinModules.map((m) => (m.startsWith("node:") ? m.slice(5) : m));
+const manifest = JSON.parse(readFileSync("manifest.json", "utf8"));
 
 const banner = `/*
 Taskbar Vaults - Windows taskbar grouping & custom icons for Obsidian vaults
@@ -39,6 +41,10 @@ const context = await esbuild.context({
   logLevel: "info",
   sourcemap: prod ? false : "inline",
   treeShaking: true,
+  define: {
+    __PLUGIN_VERSION__: JSON.stringify(manifest.version),
+    __MIN_APP_VERSION__: JSON.stringify(manifest.minAppVersion),
+  },
   outfile: "main.js",
   minify: prod,
 });

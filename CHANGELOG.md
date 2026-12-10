@@ -4,6 +4,15 @@ All notable changes to **Taskbar Vaults** will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-10
+
+### Added
+- **Colorized Obsidian icons (#2):** Added an **Icon hue shift** slider (0°–359°, with live preview and quick reset) under **Obsidian default** mode to rotate the Obsidian crystal's color without tinting any top-right overlay image or badge.
+- **Privacy-safe, high-signal diagnostics (#4):** Redesigned the collapsible **Diagnostics** panel so local file paths, Windows usernames, vault names, and raw relaunch commands are never included—safe to paste directly into public GitHub issues. Now reports human-readable OS edition & feature update (e.g. `Windows 11 Home (25H2, build 10.0.26200)` + arch), Obsidian/Electron/Chrome versions, DPI scale & Win32 bridge status (`handle`, `setIcon`, `applyMode`), redacted vault path traits (`local`/`unc`, `ascii`/`non-ascii`, `spaces`, cloud-sync folder detection, length), applied vs. detected window counts, redacted `AppUserModelID` pattern & revision, `.ico` validity/size/frame breakdown, icon spec sync status, badge text source & length metadata, base icon extraction source, and refresh queue telemetry (`runs`, `lastTrigger`, `busy`, `queued`, `lastDuration`).
+
+### Fixed
+- **Version badge after hot-reload:** Embed the bundled plugin version and `minAppVersion` at build time so the settings header and diagnostics always reflect the running `main.js` version even when Obsidian reloads the plugin without a full restart.
+
 ## [1.0.1] - 2026-12-10
 
 ### Fixed

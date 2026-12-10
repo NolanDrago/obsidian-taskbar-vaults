@@ -1,6 +1,6 @@
 {
   "name": "obsidian-taskbar-vaults",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Give every Obsidian vault its own Windows taskbar icon, taskbar group, and pin-to-taskbar relaunch shortcut.",
   "type": "module",
   "main": "main.js",
