@@ -23,10 +23,28 @@ interface ElectronAwareWindow extends Window {
 declare const require: ((id: string) => unknown) | undefined;
 
 const lastAppliedIconByWindow = new WeakMap<Window, string>();
+const lastAppliedAppIdByWindow = new WeakMap<Window, string>();
 const TASKBAR_BOUNCE_DELAY_MS = 280;
+const FILE_ICON_TIMEOUT_MS = 3000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function resolveWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+  let timer: number | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = window.setTimeout(() => resolve(null), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+    }
+  }
 }
 
 export function isWindowsPlatform(): boolean {
@@ -81,7 +99,11 @@ async function resolveDefaultAppNativeIcon(execPath?: string): Promise<unknown> 
     try {
       const app = load();
       if (app && typeof app.getFileIcon === "function") {
-        return await app.getFileIcon(execPath, { size: "large" });
+        const icon = await resolveWithTimeout(
+          app.getFileIcon(execPath, { size: "large" }),
+          FILE_ICON_TIMEOUT_MS,
+        );
+        if (icon) return icon;
       }
     } catch {
       // Try next loader
@@ -280,6 +302,7 @@ export function applyIdentityToWindow(
     }
 
     lastAppliedIconByWindow.set(win, effectiveIconPath);
+    lastAppliedAppIdByWindow.set(win, identity.appId);
     return { ok: true };
   } catch (err) {
     return {
@@ -291,9 +314,9 @@ export function applyIdentityToWindow(
 
 /**
  * Applies taskbar identity across ALL windows of a vault in lockstep.
- * When the icon changes (or forceTaskbarRefresh is requested), every window in the group
- * temporarily leaves the vault's AppUserModelID together for ~280ms so Windows 11 Explorer
- * fully drops the old taskbar group button and repaints immediately with the new icon.
+ * When the icon changes under a new AppUserModelID, Windows 11 Explorer allocates a fresh
+ * taskbar cache slot immediately without needing a temp bounce. When the AppUserModelID stays
+ * unchanged but a refresh is forced, windows briefly bounce through a temp AppID.
  */
 export async function applyIdentityToWindows(
   windows: readonly Window[],
@@ -337,7 +360,10 @@ export async function applyIdentityToWindows(
     const prev = lastAppliedIconByWindow.get(win);
     return prev !== undefined && prev !== effectiveIconPath;
   });
-  const shouldBounce = Boolean(forceTaskbarRefresh || anyIconChanged);
+  const anySameAppId = targets.some(({ win }) => lastAppliedAppIdByWindow.get(win) === identity.appId);
+  // Only bounce through a temporary AppID when staying on the same AppID;
+  // switching to a distinct AppID already gives Windows 11 Explorer a clean cache slot.
+  const shouldBounce = Boolean(anySameAppId && (forceTaskbarRefresh || anyIconChanged));
 
   const finalDetails = buildAppDetails(identity, effectiveIconPath);
 
@@ -373,6 +399,7 @@ export async function applyIdentityToWindows(
         bw.setIcon(iconArg);
       }
       lastAppliedIconByWindow.set(win, effectiveIconPath);
+      lastAppliedAppIdByWindow.set(win, identity.appId);
       okCount++;
     } catch (err) {
       if (!firstError) firstError = err instanceof Error ? err.message : String(err);
@@ -391,6 +418,7 @@ export function resetWindowIdentity(win: Window): ApplyWindowResult {
   }
 
   lastAppliedIconByWindow.delete(win);
+  lastAppliedAppIdByWindow.delete(win);
 
   const bw = resolveElectronWindow(win);
   if (!bw) {

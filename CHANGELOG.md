@@ -4,6 +4,16 @@ All notable changes to **Taskbar Vaults** will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-10
+
+### Fixed
+- **Windows 11 blank taskbar icon cache bug (#1):** Include a deterministic icon identifier (`i<hash>` or `def`) in `AppUserModelID` so changing icons allocates a fresh Windows Explorer taskbar cache slot instead of reusing a poisoned blank-icon cache entry.
+- **Pinned shortcut `.ico` invalidation on Re-apply / Windows Update (#3):** Switch managed `.ico` filenames to pure content hashes (`vault-icon-<hash8>.ico`) without random timestamp nonces, reuse identical `.ico` files in place, and defer deleting superseded `.ico` files until *after* Windows applies the new icon.
+- **Settings refresh queue & badge text persistence (#4):** Track an icon specification hash so stale `.ico` files always rebuild when badge text or appearance changes; add timeouts to Canvas/Electron icon operations and a 15-second watchdog on `refreshTaskbar()` so an in-flight call can never lock out future updates; flush pending text edits immediately on `blur`, `Enter`, settings close, and **Re-apply**.
+
+### Added
+- **Fix blank taskbar icon** setting button and **Reset Windows taskbar icon cache** command to bump the `AppUserModelID` revision on demand if Windows Explorer ever corrupts a cached slot again.
+
 ## [1.0.0] - 2026-12-02
 
 ### Added

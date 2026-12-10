@@ -63,17 +63,49 @@ export function buildRelaunchCommand(execPath: string, vaultName: string): strin
   return `"${safeExec}" "${uri}"`;
 }
 
+export function buildIconCacheSuffix(
+  activeIconFilename: string,
+  usesPureDefault: boolean,
+  revision: number = 0,
+): string {
+  const parts: string[] = [];
+
+  if (usesPureDefault) {
+    parts.push("def");
+  } else {
+    const trimmed = activeIconFilename.trim();
+    const match = trimmed.match(/^vault-icon-([0-9a-z]+(?:-[0-9a-z]+)?)\.ico$/i);
+    if (match) {
+      parts.push(`i${match[1].toLowerCase()}`);
+    }
+  }
+
+  const rev = Number.isFinite(revision) ? Math.floor(revision) : 0;
+  if (rev > 0) {
+    parts.push(`r${rev}`);
+  }
+
+  return parts.join(".");
+}
+
 export function buildVaultIdentity(
   vaultName: string,
   basePath: string,
   execPath: string,
   displayNameOverride?: string,
   isWindows: boolean = process.platform === "win32",
+  cacheSuffix?: string,
 ): VaultIdentity {
   const normalizedPath = normalizeVaultPath(basePath, isWindows);
   const hash8 = hashPath8(normalizedPath);
   const slug = buildAsciiSlug(vaultName);
-  const appId = `${APP_ID_PREFIX}${slug}-${hash8}`.slice(0, MAX_APP_ID_LENGTH);
+  const cleanSuffix = (cacheSuffix ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.-]+/g, "")
+    .replace(/^\.+|\.+$/g, "");
+  const baseAppId = `${APP_ID_PREFIX}${slug}-${hash8}`;
+  const appId = (cleanSuffix ? `${baseAppId}.${cleanSuffix}` : baseAppId).slice(0, MAX_APP_ID_LENGTH);
   const relaunchDisplayName = sanitizeDisplayName(displayNameOverride ?? "", vaultName);
   const relaunchCommand = buildRelaunchCommand(execPath, vaultName);
 

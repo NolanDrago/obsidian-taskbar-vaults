@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildAsciiSlug,
+  buildIconCacheSuffix,
   buildRelaunchCommand,
   buildVaultIdentity,
   deriveDefaultBadgeColor,
@@ -220,4 +221,46 @@ test("extractLargestPngFromBuffer extracts the highest-resolution embedded PNG c
   assert.equal(view.getUint32(20, false), 256);
 
   assert.equal(extractLargestPngFromBuffer(new Uint8Array([1, 2, 3, 4])), null);
+});
+
+test("buildIconCacheSuffix rotates AppUserModelID cleanly per icon file, default mode, and cache revision", () => {
+  assert.equal(buildIconCacheSuffix("vault-icon-a1b2c3d4.ico", false, 0), "ia1b2c3d4");
+  assert.equal(buildIconCacheSuffix("vault-icon-a1b2c3d4-9z8y.ico", false, 0), "ia1b2c3d4-9z8y");
+  assert.equal(buildIconCacheSuffix("vault-icon-a1b2c3d4.ico", false, 2), "ia1b2c3d4.r2");
+  assert.equal(buildIconCacheSuffix("vault-icon-a1b2c3d4.ico", true, 0), "def");
+  assert.equal(buildIconCacheSuffix("", true, 3), "def.r3");
+  assert.equal(buildIconCacheSuffix("", false, 0), "");
+
+  const idA = buildVaultIdentity(
+    "Diary",
+    "C:\\Vaults\\Diary",
+    SYNTHETIC_EXEC,
+    undefined,
+    true,
+    buildIconCacheSuffix("vault-icon-1111aaaa.ico", false, 0),
+  );
+  const idB = buildVaultIdentity(
+    "Diary",
+    "C:\\Vaults\\Diary",
+    SYNTHETIC_EXEC,
+    undefined,
+    true,
+    buildIconCacheSuffix("vault-icon-2222bbbb.ico", false, 0),
+  );
+  const idDef = buildVaultIdentity(
+    "Diary",
+    "C:\\Vaults\\Diary",
+    SYNTHETIC_EXEC,
+    undefined,
+    true,
+    buildIconCacheSuffix("vault-icon-2222bbbb.ico", true, 0),
+  );
+
+  assert.notEqual(idA.appId, idB.appId);
+  assert.notEqual(idB.appId, idDef.appId);
+  assert.equal(idA.hash8, idB.hash8);
+  assert.equal(idB.hash8, idDef.hash8);
+  assert.ok(idA.appId.endsWith(".i1111aaaa"));
+  assert.ok(idDef.appId.endsWith(".def"));
+  assert.ok(idA.appId.length <= 128);
 });

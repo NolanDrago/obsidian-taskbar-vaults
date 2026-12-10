@@ -20,6 +20,7 @@ interface ModeCardOption {
 export class TaskbarVaultsSettingTab extends PluginSettingTab {
   plugin: TaskbarVaultsPlugin;
   private debounceTimer: number | null = null;
+  private pendingRegenerate = false;
 
   constructor(app: App, plugin: TaskbarVaultsPlugin) {
     super(app, plugin);
@@ -28,25 +29,46 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
 
   hide(): void {
     if (this.debounceTimer !== null) {
+      void this.flushPendingRefresh(false);
+    }
+  }
+
+  private cancelPendingDebounce(): boolean {
+    const hadPending = this.debounceTimer !== null;
+    if (this.debounceTimer !== null) {
       window.clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
+    }
+    const regen = this.pendingRegenerate;
+    this.pendingRegenerate = false;
+    return hadPending && regen;
+  }
+
+  private async flushPendingRefresh(updatePreview: boolean = true): Promise<void> {
+    if (this.debounceTimer === null) return;
+    window.clearTimeout(this.debounceTimer);
+    this.debounceTimer = null;
+    const regenerateIcon = this.pendingRegenerate;
+    this.pendingRegenerate = false;
+
+    await this.plugin.saveSettings();
+    await this.plugin.refreshTaskbar({
+      regenerateIcon,
+      notify: false,
+      forceTaskbarRefresh: true,
+    });
+    if (updatePreview) {
+      this.refreshPreviewOnly();
     }
   }
 
   private scheduleRefresh(regenerateIcon: boolean): void {
+    this.pendingRegenerate = this.pendingRegenerate || regenerateIcon;
     if (this.debounceTimer !== null) {
       window.clearTimeout(this.debounceTimer);
     }
     this.debounceTimer = window.setTimeout(() => {
-      this.debounceTimer = null;
-      void this.plugin.saveSettings().then(async () => {
-        await this.plugin.refreshTaskbar({
-          regenerateIcon,
-          notify: false,
-          forceTaskbarRefresh: true,
-        });
-        this.refreshPreviewOnly();
-      });
+      void this.flushPendingRefresh(true);
     }, 240);
   }
 
@@ -144,25 +166,45 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName(t.displayNameName)
       .setDesc(t.displayNameDesc)
-      .addText((text) =>
+      .addText((text) => {
         text
           .setPlaceholder(this.app.vault.getName())
           .setValue(this.plugin.settings.displayNameOverride)
           .onChange((value) => {
             this.plugin.settings.displayNameOverride = value;
             this.scheduleRefresh(false);
-          }),
-      );
+          });
+        text.inputEl.addEventListener("blur", () => {
+          void this.flushPendingRefresh(true);
+        });
+        text.inputEl.addEventListener("keydown", (evt) => {
+          if (evt.key === "Enter") {
+            void this.flushPendingRefresh(true);
+          }
+        });
+      });
 
     const tipBox = containerEl.createDiv({ cls: "tv-tip-box" });
     tipBox.createEl("strong", { text: t.pinningTipTitle });
     tipBox.appendText(t.pinningTipBody);
 
     new Setting(containerEl)
+      .setName(t.resetCacheName)
+      .setDesc(t.resetCacheDesc)
+      .addButton((btn) =>
+        btn.setButtonText(t.btnResetCache).onClick(async () => {
+          this.cancelPendingDebounce();
+          await this.plugin.resetTaskbarIconCache(true);
+          this.display();
+        }),
+      );
+
+    new Setting(containerEl)
       .setName(t.resetName)
       .setDesc(t.resetDesc)
       .addButton((btn) =>
         btn.setButtonText(t.btnResetDefaults).onClick(async () => {
+          this.cancelPendingDebounce();
           await this.plugin.resetToDefaults();
           this.display();
         }),
@@ -275,8 +317,16 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
       attr: { type: "button" },
     });
     reapplyBtn.addEventListener("click", () => {
+      this.cancelPendingDebounce();
       void this.plugin
-        .refreshTaskbar({ regenerateIcon: true, notify: true, forceTaskbarRefresh: true })
+        .saveSettings()
+        .then(() =>
+          this.plugin.refreshTaskbar({
+            regenerateIcon: true,
+            notify: true,
+            forceTaskbarRefresh: true,
+          }),
+        )
         .then(() => {
           this.display();
         });
@@ -376,15 +426,23 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName(t.badgeTextName)
       .setDesc(t.badgeTextDesc)
-      .addText((text) =>
+      .addText((text) => {
         text
           .setPlaceholder(defaultText)
           .setValue(this.plugin.settings.badgeText)
           .onChange((value) => {
             this.plugin.settings.badgeText = value;
             this.scheduleRefresh(true);
-          }),
-      );
+          });
+        text.inputEl.addEventListener("blur", () => {
+          void this.flushPendingRefresh(true);
+        });
+        text.inputEl.addEventListener("keydown", (evt) => {
+          if (evt.key === "Enter") {
+            void this.flushPendingRefresh(true);
+          }
+        });
+      });
 
     const colorSetting = new Setting(containerEl)
       .setName(t.badgeBgName)

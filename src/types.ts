@@ -23,6 +23,8 @@ export interface PluginSettings {
   customIconSourceName: string;
   customIconVersion: number;
   activeIconFilename: string;
+  activeIconSpecHash: string;
+  appIdRevision: number;
   applyToPopouts: boolean;
 }
 
@@ -41,6 +43,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   customIconSourceName: "",
   customIconVersion: 0,
   activeIconFilename: "",
+  activeIconSpecHash: "",
+  appIdRevision: 0,
   applyToPopouts: true,
 };
 

@@ -261,9 +261,21 @@ export function icoBufferToImageBlob(buf: Uint8Array): Blob | null {
   return new Blob([copy], { type: "image/x-icon" });
 }
 
+const IMAGE_OP_TIMEOUT_MS = 5000;
+
 async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   const blob = await new Promise<Blob>((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("Canvas PNG encoding timed out"));
+    }, IMAGE_OP_TIMEOUT_MS);
+
     canvas.toBlob((result) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
       if (result) resolve(result);
       else reject(new Error("Canvas failed to encode PNG blob"));
     }, "image/png");
@@ -276,9 +288,26 @@ async function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
   const url = URL.createObjectURL(blob);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("Timed out while decoding image file"));
+      }, IMAGE_OP_TIMEOUT_MS);
+
       const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("Failed to decode image file"));
+      el.onload = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        reject(new Error("Failed to decode image file"));
+      };
       el.src = url;
     });
     return img;

@@ -12,6 +12,7 @@ import {
 } from "./icon-codec.ts";
 import { getMessages, type Messages } from "./i18n.ts";
 import {
+  buildIconCacheSuffix,
   buildVaultIdentity,
   deriveDefaultBadgeColor,
   deriveDefaultBadgeText,
@@ -36,6 +37,7 @@ const LEGACY_ICON_FILENAME = "vault-icon.ico";
 const HASHED_ICON_PREFIX = "vault-icon-";
 const CUSTOM_SOURCE_FILENAME = "custom-source.bin";
 const CUSTOM_ICO_BACKUP_FILENAME = "custom-icon.ico";
+const APPLY_WATCHDOG_MS = 15000;
 
 export interface RefreshTaskbarOptions {
   regenerateIcon?: boolean;
@@ -51,6 +53,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
   private appliedWindowCount = 0;
   private applied = false;
   private isApplying = false;
+  private applyingStartedAt = 0;
   private pendingRefresh: RefreshTaskbarOptions | null = null;
 
   async onload(): Promise<void> {
@@ -75,6 +78,14 @@ export default class TaskbarVaultsPlugin extends Plugin {
       name: this.t().cmdPickIcon,
       callback: () => {
         this.promptAndImportIconFile();
+      },
+    });
+
+    this.addCommand({
+      id: "reset-taskbar-icon-cache",
+      name: this.t().cmdResetCache,
+      callback: async () => {
+        await this.resetTaskbarIconCache(true);
       },
     });
 
@@ -220,22 +231,35 @@ export default class TaskbarVaultsPlugin extends Plugin {
   }
 
   /**
-   * Writes the active ICO under a unique content-hashed filename (vault-icon-<hash8>-<nonce>.ico)
-   * so Windows Shell & Electron never serve a stale cached bitmap—even when switching back
-   * to an earlier color or re-uploading the same file.
+   * Writes the active ICO under a deterministic content-hashed filename (vault-icon-<hash8>.ico).
+   * Using a pure content hash keeps pinned taskbar shortcuts pointing to a stable file across
+   * Re-apply/restarts while still changing both filename and AppUserModelID whenever the icon changes.
+   * Old .ico files are cleaned up only AFTER Windows switches to the new icon.
    */
-  private writeVersionedActiveIcon(icoBytes: Uint8Array): string {
+  private writeVersionedActiveIcon(icoBytes: Uint8Array, specHash: string): string {
     const dir = this.ensurePluginDir();
     const contentHash = createHash("sha256").update(icoBytes).digest("hex").slice(0, 8);
-    const nonce = Date.now().toString(36).slice(-4);
-    const filename = `${HASHED_ICON_PREFIX}${contentHash}-${nonce}.ico`;
+    const filename = `${HASHED_ICON_PREFIX}${contentHash}.ico`;
     const targetPath = path.join(dir, filename);
 
-    fs.writeFileSync(targetPath, icoBytes);
+    let needsWrite = true;
+    if (fs.existsSync(targetPath)) {
+      try {
+        const existing = fs.readFileSync(targetPath);
+        if (existing.byteLength === icoBytes.byteLength && existing.equals(icoBytes)) {
+          needsWrite = false;
+        }
+      } catch {
+        needsWrite = true;
+      }
+    }
+
+    if (needsWrite) {
+      fs.writeFileSync(targetPath, icoBytes);
+    }
 
     this.settings.activeIconFilename = filename;
-    this.settings.customIconVersion = Date.now();
-    this.cleanupOldVersionedIcons(filename);
+    this.settings.activeIconSpecHash = specHash;
     return targetPath;
   }
 
@@ -243,13 +267,36 @@ export default class TaskbarVaultsPlugin extends Plugin {
     const vaultName = this.app.vault.getName();
     const basePath = this.getVaultBasePath() || vaultName;
     const execPath = typeof process !== "undefined" ? process.execPath : "";
+    const cacheSuffix = buildIconCacheSuffix(
+      this.settings.activeIconFilename,
+      this.usesPureObsidianIcon(),
+      this.settings.appIdRevision,
+    );
     return buildVaultIdentity(
       vaultName,
       basePath,
       execPath,
       this.settings.displayNameOverride,
       isWindowsPlatform(),
+      cacheSuffix,
     );
+  }
+
+  private computeIconSpecHash(): string {
+    const plan = this.getEffectiveIconPlan();
+    const badge = this.getEffectiveBadgeParams();
+    const payload = JSON.stringify({
+      kind: plan.kind,
+      layout: plan.kind === "obsidian-default" ? "none" : plan.layout,
+      badgeText: badge.text,
+      badgeBg: badge.bg,
+      badgeFg: badge.fg,
+      badgeShape: this.settings.badgeShape,
+      customImageFit: this.settings.customImageFit,
+      customIconSourceName: this.settings.customIconSourceName,
+      customIconVersion: this.settings.customIconVersion,
+    });
+    return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 12);
   }
 
   getEffectiveBadgeParams(): { text: string; bg: string; fg: string } {
@@ -345,20 +392,30 @@ export default class TaskbarVaultsPlugin extends Plugin {
   private async ensureActiveIconFile(forceRegenerate: boolean): Promise<string | undefined> {
     const plan = this.getEffectiveIconPlan();
     if (plan.kind === "obsidian-default") {
+      if (this.settings.activeIconFilename || this.settings.activeIconSpecHash) {
+        this.settings.activeIconFilename = "";
+        this.settings.activeIconSpecHash = "";
+        await this.saveSettings();
+      }
       return undefined;
     }
 
+    const specHash = this.computeIconSpecHash();
     const currentPath = this.getActiveIconPath();
     const hasCurrentHashed =
       Boolean(this.settings.activeIconFilename) &&
       Boolean(currentPath) &&
       fs.existsSync(currentPath);
+    const specMatches =
+      Boolean(this.settings.activeIconSpecHash) &&
+      this.settings.activeIconSpecHash === specHash;
+    const needsRebuild = forceRegenerate || !hasCurrentHashed || !specMatches;
 
     if (plan.kind === "custom-image") {
       const sourcePath = this.getCustomSourcePath();
       const icoBackupPath = this.getCustomIcoBackupPath();
 
-      if (sourcePath && fs.existsSync(sourcePath) && (forceRegenerate || !hasCurrentHashed)) {
+      if (sourcePath && fs.existsSync(sourcePath) && needsRebuild) {
         const raw = fs.readFileSync(sourcePath);
         const blob = new Blob([raw]);
         const basePng = await this.getObsidianBaseIconPng(plan.layout);
@@ -369,12 +426,12 @@ export default class TaskbarVaultsPlugin extends Plugin {
           plan.layout,
           basePng,
         );
-        const written = this.writeVersionedActiveIcon(icoBytes);
+        const written = this.writeVersionedActiveIcon(icoBytes, specHash);
         await this.saveSettings();
         return written;
       }
 
-      if (icoBackupPath && fs.existsSync(icoBackupPath) && (forceRegenerate || !hasCurrentHashed)) {
+      if (icoBackupPath && fs.existsSync(icoBackupPath) && needsRebuild) {
         const raw = fs.readFileSync(icoBackupPath);
         const rawIco = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
         let finalIco: Uint8Array = rawIco;
@@ -391,13 +448,18 @@ export default class TaskbarVaultsPlugin extends Plugin {
             );
           }
         }
-        const written = this.writeVersionedActiveIcon(finalIco);
+        const written = this.writeVersionedActiveIcon(finalIco, specHash);
         await this.saveSettings();
         return written;
       }
 
       if (!this.hasCustomIconStored()) {
         if (plan.layout === "corner-overlay") {
+          if (this.settings.activeIconFilename || this.settings.activeIconSpecHash) {
+            this.settings.activeIconFilename = "";
+            this.settings.activeIconSpecHash = "";
+            await this.saveSettings();
+          }
           return undefined;
         }
         // Full custom-image mode with no image uploaded yet: fall back to generating a clean auto-badge
@@ -406,7 +468,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
       }
     }
 
-    if (forceRegenerate || !hasCurrentHashed) {
+    if (needsRebuild) {
       const { text, bg, fg } = this.getEffectiveBadgeParams();
       const basePng = await this.getObsidianBaseIconPng(plan.layout);
       const icoBytes = await generateBadgeIco(
@@ -418,7 +480,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
         plan.layout,
         basePng,
       );
-      const written = this.writeVersionedActiveIcon(icoBytes);
+      const written = this.writeVersionedActiveIcon(icoBytes, specHash);
       await this.saveSettings();
       return written;
     }
@@ -442,13 +504,14 @@ export default class TaskbarVaultsPlugin extends Plugin {
     const layout: "full" | "corner-overlay" = useCornerOverlay ? "corner-overlay" : "full";
     const basePng = await this.getObsidianBaseIconPng(layout);
 
+    let finalIco: Uint8Array;
     if (lowerName.endsWith(".ico")) {
       if (!isValidIcoBuffer(rawBuf)) {
         throw new Error(this.t().errInvalidIco);
       }
       fs.writeFileSync(icoBackupPath, rawBuf);
       this.removeFileQuietly(sourcePath);
-      let finalIco: Uint8Array = rawBuf;
+      finalIco = rawBuf;
       if (useCornerOverlay) {
         const blob = icoBufferToImageBlob(rawBuf);
         if (blob) {
@@ -461,9 +524,8 @@ export default class TaskbarVaultsPlugin extends Plugin {
           );
         }
       }
-      this.writeVersionedActiveIcon(finalIco);
     } else {
-      const icoBytes = await imageBlobToIco(
+      finalIco = await imageBlobToIco(
         file,
         this.settings.customImageFit,
         STANDARD_ICO_SIZES,
@@ -472,7 +534,6 @@ export default class TaskbarVaultsPlugin extends Plugin {
       );
       fs.writeFileSync(sourcePath, rawBuf);
       this.removeFileQuietly(icoBackupPath);
-      this.writeVersionedActiveIcon(icoBytes);
     }
 
     if (useCornerOverlay) {
@@ -481,6 +542,10 @@ export default class TaskbarVaultsPlugin extends Plugin {
       this.settings.iconMode = "custom-image";
     }
     this.settings.customIconSourceName = path.basename(file.name);
+    this.settings.customIconVersion = Date.now();
+    const specHash = this.computeIconSpecHash();
+    this.writeVersionedActiveIcon(finalIco, specHash);
+
     await this.saveSettings();
     await this.refreshTaskbar({
       regenerateIcon: false,
@@ -496,12 +561,14 @@ export default class TaskbarVaultsPlugin extends Plugin {
     this.removeFileQuietly(this.getCustomSourcePath());
     this.removeFileQuietly(this.getCustomIcoBackupPath());
     this.settings.customIconSourceName = "";
+    this.settings.customIconVersion = 0;
     if (this.settings.iconMode === "obsidian-default") {
       this.settings.obsidianOverlay = "none";
     } else {
       this.settings.iconMode = "auto-badge";
     }
     this.settings.activeIconFilename = "";
+    this.settings.activeIconSpecHash = "";
     await this.saveSettings();
     await this.refreshTaskbar({
       regenerateIcon: true,
@@ -592,16 +659,21 @@ export default class TaskbarVaultsPlugin extends Plugin {
 
   async refreshTaskbar(options?: RefreshTaskbarOptions): Promise<void> {
     if (this.isApplying) {
-      const prev = this.pendingRefresh;
-      this.pendingRefresh = {
-        regenerateIcon: Boolean(prev?.regenerateIcon || options?.regenerateIcon),
-        notify: Boolean(prev?.notify || options?.notify),
-        forceTaskbarRefresh: Boolean(prev?.forceTaskbarRefresh || options?.forceTaskbarRefresh),
-      };
-      return;
+      if (Date.now() - this.applyingStartedAt < APPLY_WATCHDOG_MS) {
+        const prev = this.pendingRefresh;
+        this.pendingRefresh = {
+          regenerateIcon: Boolean(prev?.regenerateIcon || options?.regenerateIcon),
+          notify: Boolean(prev?.notify || options?.notify),
+          forceTaskbarRefresh: Boolean(prev?.forceTaskbarRefresh || options?.forceTaskbarRefresh),
+        };
+        return;
+      }
+      // Recover if a previous OS/Canvas call ever hung past the watchdog window
+      this.isApplying = false;
     }
 
     this.isApplying = true;
+    this.applyingStartedAt = Date.now();
     try {
       const regenerateIcon = options?.regenerateIcon ?? false;
       const notify = options?.notify ?? false;
@@ -642,6 +714,10 @@ export default class TaskbarVaultsPlugin extends Plugin {
         forceTaskbarRefresh,
       });
 
+      // Only delete superseded .ico files AFTER Windows has switched to the active icon
+      const keepFilename = iconPath ? path.basename(iconPath) : "";
+      this.cleanupOldVersionedIcons(keepFilename);
+
       // If pop-out grouping was turned off, reset open pop-out windows cleanly
       if (!this.settings.applyToPopouts) {
         for (const win of this.getTargetWindows(true)) {
@@ -673,6 +749,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
       }
     } finally {
       this.isApplying = false;
+      this.applyingStartedAt = 0;
       const queued = this.pendingRefresh;
       this.pendingRefresh = null;
       if (queued) {
@@ -681,12 +758,43 @@ export default class TaskbarVaultsPlugin extends Plugin {
     }
   }
 
+  /**
+   * Bumps the vault's AppUserModelID revision so Windows 11 Explorer allocates a fresh
+   * taskbar icon cache slot when the previous slot has been poisoned with a blank icon.
+   */
+  async resetTaskbarIconCache(notify: boolean = true): Promise<void> {
+    const currentRev = Number.isFinite(this.settings.appIdRevision)
+      ? Math.max(0, Math.floor(this.settings.appIdRevision))
+      : 0;
+    this.settings.appIdRevision = currentRev + 1;
+    await this.saveSettings();
+    await this.refreshTaskbar({
+      regenerateIcon: true,
+      notify: false,
+      forceTaskbarRefresh: true,
+    });
+    if (notify) {
+      if (this.applied) {
+        new Notice(this.t().noticeCacheReset);
+      } else if (this.lastError) {
+        new Notice(this.t().noticeFailed(this.lastError));
+      }
+    }
+  }
+
   async resetToDefaults(): Promise<void> {
     const keepLanguage = this.settings.language;
+    const nextRevision =
+      (Number.isFinite(this.settings.appIdRevision)
+        ? Math.max(0, Math.floor(this.settings.appIdRevision))
+        : 0) + 1;
     this.removeFileQuietly(this.getCustomSourcePath());
     this.removeFileQuietly(this.getCustomIcoBackupPath());
-    this.cleanupOldVersionedIcons("");
-    this.settings = { ...DEFAULT_SETTINGS, language: keepLanguage };
+    this.settings = {
+      ...DEFAULT_SETTINGS,
+      language: keepLanguage,
+      appIdRevision: nextRevision,
+    };
     await this.saveSettings();
     await this.refreshTaskbar({
       regenerateIcon: true,

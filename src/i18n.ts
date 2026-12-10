@@ -75,6 +75,9 @@ export interface Messages {
   displayNameDesc: string;
   pinningTipTitle: string;
   pinningTipBody: string;
+  resetCacheName: string;
+  resetCacheDesc: string;
+  btnResetCache: string;
   resetName: string;
   resetDesc: string;
   btnResetDefaults: string;
@@ -87,9 +90,11 @@ export interface Messages {
   // Commands & notices
   cmdReapply: string;
   cmdPickIcon: string;
+  cmdResetCache: string;
   noticeWindowsOnly: string;
   noticeDisabled: string;
   noticeApplied: (displayName: string) => string;
+  noticeCacheReset: string;
   noticeFailed: (err: string) => string;
   noticeError: (err: string) => string;
   errInvalidIco: string;
@@ -212,6 +217,10 @@ const EN_MESSAGES: Messages = {
   pinningTipTitle: "Pinning tip: ",
   pinningTipBody:
     "Right-click this vault's icon on the Windows taskbar and select \"Pin to taskbar\". Clicking it later opens this exact vault directly. If you change the icon after pinning, unpin and pin it again so Windows refreshes its shortcut cache.",
+  resetCacheName: "Fix blank taskbar icon",
+  resetCacheDesc:
+    "Assign a fresh Windows AppUserModelID slot to bypass a corrupted Explorer icon cache. Unpin and pin this vault again afterward if it was pinned.",
+  btnResetCache: "Reset icon cache",
   resetName: "Reset settings",
   resetDesc: "Restore the default auto-generated badge and taskbar preferences for this vault.",
   btnResetDefaults: "Reset defaults",
@@ -222,9 +231,11 @@ const EN_MESSAGES: Messages = {
 
   cmdReapply: "Re-apply taskbar identity",
   cmdPickIcon: "Pick custom taskbar icon",
+  cmdResetCache: "Reset Windows taskbar icon cache",
   noticeWindowsOnly: "Taskbar Vaults is only active on Windows.",
   noticeDisabled: "Taskbar Vaults disabled: restored default Obsidian grouping.",
   noticeApplied: (name) => `Taskbar Vaults applied (${name}).`,
+  noticeCacheReset: "Taskbar icon cache reset. Unpin and re-pin this vault if it was pinned.",
   noticeFailed: (err) => `Taskbar Vaults failed: ${err || "unknown error"}`,
   noticeError: (err) => `Taskbar Vaults error: ${err}`,
   errInvalidIco: "The selected .ico file appears corrupted or invalid.",
@@ -300,6 +311,10 @@ const ZH_HANS_MESSAGES: Messages = {
   pinningTipTitle: "固定提示：",
   pinningTipBody:
     "右键任务栏上本仓库的图标并选择「固定到任务栏」，之后点击即可直达该仓库。如果固定后再换新图标，请先取消固定再重新固定，以刷新 Windows 快捷方式缓存。",
+  resetCacheName: "修复任务栏空白图标",
+  resetCacheDesc:
+    "为当前仓库分配新的 Windows AppUserModelID 以绕过损坏的资源管理器图标缓存。如已固定到任务栏，请在重置后取消固定再重新固定。",
+  btnResetCache: "重置图标缓存",
   resetName: "重置设置",
   resetDesc: "清除自定义图片并恢复本仓库的默认徽章与任务栏设置。",
   btnResetDefaults: "恢复默认",
@@ -310,9 +325,11 @@ const ZH_HANS_MESSAGES: Messages = {
 
   cmdReapply: "重新应用任务栏分组与图标",
   cmdPickIcon: "选择自定义任务栏图标",
+  cmdResetCache: "重置 Windows 任务栏图标缓存",
   noticeWindowsOnly: "Taskbar Vaults 仅在 Windows 平台生效。",
   noticeDisabled: "已停用 Taskbar Vaults：已恢复默认 Obsidian 分组。",
   noticeApplied: (name) => `已应用任务栏设置（${name}）。`,
+  noticeCacheReset: "已重置任务栏图标缓存。如之前已固定，请取消固定后重新固定。",
   noticeFailed: (err) => `应用失败：${err || "未知错误"}`,
   noticeError: (err) => `Taskbar Vaults 错误：${err}`,
   errInvalidIco: "所选 .ico 文件格式无效或已损坏。",
@@ -388,6 +405,10 @@ const ZH_HANT_MESSAGES: Messages = {
   pinningTipTitle: "釘選提示：",
   pinningTipBody:
     "在工作列對本 Vault 的圖示按右鍵並選擇「釘選到工作列」，之後點擊即可直開此 Vault。如果釘選後再換新圖示，請先取消釘選再重新釘選，以重新整理 Windows 捷徑快取。",
+  resetCacheName: "修復工作列空白圖示",
+  resetCacheDesc:
+    "為目前 Vault 分配新的 Windows AppUserModelID 以繞過損毀的檔案總管圖示快取。若原本已釘選到工作列，重設後請先取消釘選再重新釘選。",
+  btnResetCache: "重設圖示快取",
   resetName: "重設設定",
   resetDesc: "清除自訂圖片並還原本 Vault 的預設徽章與工作列偏好。",
   btnResetDefaults: "重設為預設值",
@@ -398,9 +419,11 @@ const ZH_HANT_MESSAGES: Messages = {
 
   cmdReapply: "重新套用工作列分組與圖示",
   cmdPickIcon: "選擇自訂工作列圖示",
+  cmdResetCache: "重設 Windows 工作列圖示快取",
   noticeWindowsOnly: "Taskbar Vaults 僅於 Windows 平台生效。",
   noticeDisabled: "已停用 Taskbar Vaults：已還原預設 Obsidian 分組。",
   noticeApplied: (name) => `已套用工作列設定（${name}）。`,
+  noticeCacheReset: "已重設工作列圖示快取。若之前已釘選，請取消釘選後重新釘選。",
   noticeFailed: (err) => `套用失敗：${err || "未知錯誤"}`,
   noticeError: (err) => `Taskbar Vaults 錯誤：${err}`,
   errInvalidIco: "所選的 .ico 檔案格式無效或已損毀。",
