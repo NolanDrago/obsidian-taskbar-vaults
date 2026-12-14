@@ -187,24 +187,37 @@ export interface IcoInspection {
   valid: boolean;
   frameCount: number;
   sizes: number[];
+  pngFrames: number;
+  bmpFrames: number;
 }
 
 /**
- * Inspects an ICO buffer and returns validity, frame count, and sorted frame dimensions.
+ * Inspects an ICO buffer and returns validity, frame count, encoding breakdown, and sorted frame dimensions.
  */
 export function inspectIcoBuffer(buf: Uint8Array): IcoInspection {
   if (!isValidIcoBuffer(buf)) {
-    return { valid: false, frameCount: 0, sizes: [] };
+    return { valid: false, frameCount: 0, sizes: [], pngFrames: 0, bmpFrames: 0 };
   }
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const count = view.getUint16(4, true);
   const sizes: number[] = [];
+  let pngFrames = 0;
+  let bmpFrames = 0;
   for (let i = 0; i < count; i++) {
-    const rawW = view.getUint8(6 + i * 16);
+    const entryOffset = 6 + i * 16;
+    const rawW = view.getUint8(entryOffset);
     sizes.push(rawW === 0 ? 256 : rawW);
+    const bytesInRes = view.getUint32(entryOffset + 8, true);
+    const imageOffset = view.getUint32(entryOffset + 12, true);
+    const slice = buf.subarray(imageOffset, imageOffset + bytesInRes);
+    if (hasPngSignature(slice)) {
+      pngFrames += 1;
+    } else {
+      bmpFrames += 1;
+    }
   }
   sizes.sort((a, b) => a - b);
-  return { valid: true, frameCount: count, sizes };
+  return { valid: true, frameCount: count, sizes, pngFrames, bmpFrames };
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {

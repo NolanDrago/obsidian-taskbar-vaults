@@ -25,6 +25,17 @@ import {
   redactAppIdForDiagnostics,
   redactSensitivePaths,
 } from "./identity.ts";
+import {
+  appendDiagnosticEvent,
+  detectSyncSignals,
+  inspectObsidianVaultsRegistry,
+  inspectPinnedShortcuts,
+  inspectPluginDirFiles,
+  inspectWindowsIconCache,
+  probeNativeImage,
+  readDiagnosticHistory,
+  runWindowsDeepProbe,
+} from "./diagnostics.ts";
 import { TaskbarVaultsSettingTab } from "./settings.ts";
 import {
   DEFAULT_SETTINGS,
@@ -32,6 +43,7 @@ import {
   type PluginSettings,
   type TaskbarDiagnostics,
   type VaultIdentity,
+  type WindowsDeepProbeResult,
 } from "./types.ts";
 import {
   applyIdentityToWindow,
@@ -72,6 +84,64 @@ export default class TaskbarVaultsPlugin extends Plugin {
   private lastTrigger = "";
   private lastRefreshDurationMs = 0;
   private pendingRefresh: RefreshTaskbarOptions | null = null;
+  private lastDeepProbe: WindowsDeepProbeResult | null = null;
+  private deepProbeInFlight: Promise<WindowsDeepProbeResult> | null = null;
+
+  private getOsBuildTag(): string {
+    try {
+      const rel = os.release();
+      const m = rel.match(/^10\.0\.(\d+)/);
+      return m ? m[1] : rel;
+    } catch {
+      return "unknown";
+    }
+  }
+
+  private recordDiagEvent(event: string, detail: string): void {
+    appendDiagnosticEvent(this.getPluginDirPath(), {
+      ts: new Date().toISOString(),
+      event,
+      ver: this.getPluginVersion(),
+      obs: typeof apiVersion === "string" && apiVersion ? apiVersion : "unknown",
+      osBuild: this.getOsBuildTag(),
+      detail,
+    });
+  }
+
+  hasDeepProbeResult(): boolean {
+    return this.lastDeepProbe !== null && this.lastDeepProbe.status !== "running";
+  }
+
+  async runDeepProbe(force: boolean = false): Promise<WindowsDeepProbeResult> {
+    if (!force && this.lastDeepProbe && this.lastDeepProbe.status === "ok") {
+      return this.lastDeepProbe;
+    }
+    if (this.deepProbeInFlight) {
+      return this.deepProbeInFlight;
+    }
+
+    const identity = this.getVaultIdentity();
+    const activeIconPath = this.usesPureObsidianIcon() ? "" : this.getActiveIconPath();
+    const currentPid = typeof process !== "undefined" ? process.pid : 0;
+    const parentPid = typeof process !== "undefined" ? process.ppid : 0;
+
+    this.deepProbeInFlight = runWindowsDeepProbe({
+      activeIconPath,
+      expectedAppId: identity.appId,
+      expectedHash8: identity.hash8,
+      currentPid,
+      parentPid,
+    })
+      .then((res) => {
+        this.lastDeepProbe = res;
+        return res;
+      })
+      .finally(() => {
+        this.deepProbeInFlight = null;
+      });
+
+    return this.deepProbeInFlight;
+  }
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -120,6 +190,13 @@ export default class TaskbarVaultsPlugin extends Plugin {
       this.app.workspace.on("window-close", (_wsWin: WorkspaceWindow, win: Window) => {
         this.trackedPopouts.delete(win);
       }),
+    );
+
+    // Record startup state for cross-restart troubleshooting
+    const bootIconPath = this.usesPureObsidianIcon() ? "" : this.getActiveIconPath();
+    this.recordDiagEvent(
+      "boot",
+      `mode=${this.settings.iconMode} file=${this.settings.activeIconFilename || "<none>"} exists=${bootIconPath ? fs.existsSync(bootIconPath) : "n/a"} rev=${this.settings.appIdRevision}`,
     );
 
     // First pass during onload for fast taskbar grouping on startup
@@ -256,17 +333,31 @@ export default class TaskbarVaultsPlugin extends Plugin {
   private cleanupOldVersionedIcons(keepFilename: string): void {
     const dir = this.getPluginDirPath();
     if (!dir || !fs.existsSync(dir)) return;
+    const removed: string[] = [];
+    const failed: string[] = [];
     try {
       for (const entry of fs.readdirSync(dir)) {
         const isManagedIcon =
           entry === LEGACY_ICON_FILENAME ||
           (entry.startsWith(HASHED_ICON_PREFIX) && entry.endsWith(".ico"));
         if (isManagedIcon && entry !== keepFilename) {
-          this.removeFileQuietly(path.join(dir, entry));
+          try {
+            fs.unlinkSync(path.join(dir, entry));
+            removed.push(entry);
+          } catch {
+            failed.push(entry);
+          }
         }
       }
     } catch {
       // Non-fatal cleanup error
+    }
+    if (removed.length > 0 || failed.length > 0) {
+      const parts: string[] = [];
+      if (removed.length > 0) parts.push(`removed=[${removed.join(",")}]`);
+      if (failed.length > 0) parts.push(`locked=[${failed.join(",")}]`);
+      parts.push(`kept=${keepFilename || "<none>"}`);
+      this.recordDiagEvent("icon-cleanup", parts.join(" "));
     }
   }
 
@@ -452,6 +543,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
     }
 
     const specHash = this.computeIconSpecHash();
+    const prevFilename = this.settings.activeIconFilename || "<none>";
     const currentPath = this.getActiveIconPath();
     const hasCurrentHashed =
       Boolean(this.settings.activeIconFilename) &&
@@ -461,9 +553,25 @@ export default class TaskbarVaultsPlugin extends Plugin {
       Boolean(this.settings.activeIconSpecHash) &&
       this.settings.activeIconSpecHash === specHash;
     const needsRebuild = forceRegenerate || !hasCurrentHashed || !specMatches;
+    const rebuildReasons: string[] = [];
+    if (forceRegenerate) rebuildReasons.push("forced");
+    if (!hasCurrentHashed) rebuildReasons.push("file-missing");
+    if (!specMatches) rebuildReasons.push("spec-mismatch");
+    const reasonTag = rebuildReasons.join("+") || "unknown";
     const baseHue = this.settings.iconMode === "obsidian-default"
       ? normalizeHueRotate(this.settings.obsidianHueRotate)
       : 0;
+
+    const commitWrittenIcon = async (icoBytes: Uint8Array): Promise<string> => {
+      const written = this.writeVersionedActiveIcon(icoBytes, specHash);
+      const nextFilename = path.basename(written);
+      this.recordDiagEvent(
+        "icon-rebuilt",
+        `reason=${reasonTag} plan=${plan.kind} ${prevFilename}->${nextFilename} changed=${prevFilename !== nextFilename} bytes=${icoBytes.byteLength}`,
+      );
+      await this.saveSettings();
+      return written;
+    };
 
     if (plan.kind === "obsidian-tinted") {
       if (needsRebuild) {
@@ -473,9 +581,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
           plan.hueRotateDeg,
           STANDARD_ICO_SIZES,
         );
-        const written = this.writeVersionedActiveIcon(icoBytes, specHash);
-        await this.saveSettings();
-        return written;
+        return commitWrittenIcon(icoBytes);
       }
       return fs.existsSync(currentPath) ? currentPath : undefined;
     }
@@ -496,9 +602,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
           basePng,
           baseHue,
         );
-        const written = this.writeVersionedActiveIcon(icoBytes, specHash);
-        await this.saveSettings();
-        return written;
+        return commitWrittenIcon(icoBytes);
       }
 
       if (icoBackupPath && fs.existsSync(icoBackupPath) && needsRebuild) {
@@ -519,9 +623,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
             );
           }
         }
-        const written = this.writeVersionedActiveIcon(finalIco, specHash);
-        await this.saveSettings();
-        return written;
+        return commitWrittenIcon(finalIco);
       }
 
       if (!this.hasCustomIconStored()) {
@@ -544,9 +646,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
         basePng,
         baseHue,
       );
-      const written = this.writeVersionedActiveIcon(icoBytes, specHash);
-      await this.saveSettings();
-      return written;
+      return commitWrittenIcon(icoBytes);
     }
 
     return fs.existsSync(currentPath) ? currentPath : undefined;
@@ -804,6 +904,10 @@ export default class TaskbarVaultsPlugin extends Plugin {
       this.lastError = firstError;
       this.lastAppliedAt = new Date().toISOString();
 
+      if (firstError) {
+        this.recordDiagEvent("apply-error", `trigger=${this.lastTrigger} err=${firstError}`);
+      }
+
       if (notify) {
         const msg = this.t();
         if (this.applied) {
@@ -816,6 +920,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
       const msg = err instanceof Error ? err.message : String(err);
       this.lastError = msg;
       this.applied = false;
+      this.recordDiagEvent("error", `trigger=${this.lastTrigger} err=${msg}`);
       if (options?.notify) {
         new Notice(this.t().noticeError(msg));
       }
@@ -840,6 +945,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
       ? Math.max(0, Math.floor(this.settings.appIdRevision))
       : 0;
     this.settings.appIdRevision = currentRev + 1;
+    this.recordDiagEvent("cache-reset", `rev=${currentRev}->${this.settings.appIdRevision}`);
     await this.saveSettings();
     await this.refreshTaskbar({
       regenerateIcon: true,
@@ -890,30 +996,67 @@ export default class TaskbarVaultsPlugin extends Plugin {
     let iconValidIco: boolean | null = null;
     let iconSizeBytes = 0;
     let iconFrameSummary = "";
+    let iconNativeImage = "n/a";
+    const activeIconPath = pureDefault ? "" : this.getActiveIconPath();
 
     if (!pureDefault) {
-      const activePath = this.getActiveIconPath();
-      iconFileLabel = activePath ? path.basename(activePath) : "<none>";
-      iconExists = Boolean(activePath && fs.existsSync(activePath));
-      if (iconExists && activePath) {
+      iconFileLabel = activeIconPath ? path.basename(activeIconPath) : "<none>";
+      iconExists = Boolean(activeIconPath && fs.existsSync(activeIconPath));
+      iconNativeImage = activeIconPath ? probeNativeImage(activeIconPath) : "missing";
+      if (iconExists && activeIconPath) {
         try {
-          const buf = fs.readFileSync(activePath);
+          const buf = fs.readFileSync(activeIconPath);
           iconSizeBytes = buf.byteLength;
           const info = inspectIcoBuffer(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
           iconValidIco = info.valid;
           if (info.valid && info.sizes.length > 0) {
             const minDim = info.sizes[0];
             const maxDim = info.sizes[info.sizes.length - 1];
-            iconFrameSummary =
-              minDim === maxDim
-                ? `${info.frameCount} (${minDim}px)`
-                : `${info.frameCount} (${minDim}..${maxDim}px)`;
+            const dimLabel = minDim === maxDim ? `${minDim}px` : `${minDim}..${maxDim}px`;
+            const encLabel =
+              info.bmpFrames > 0
+                ? `, png=${info.pngFrames}, bmp=${info.bmpFrames}`
+                : `, png=${info.pngFrames}`;
+            iconFrameSummary = `${info.frameCount} (${dimLabel}${encLabel})`;
           }
         } catch {
           iconValidIco = false;
         }
       }
     }
+
+    const vaultBasePath = this.getVaultBasePath();
+    const pluginDirPath = this.getPluginDirPath();
+    const syncSignals = detectSyncSignals(vaultBasePath, this.app.vault.configDir);
+    const pluginDirFiles = inspectPluginDirFiles(pluginDirPath, activeIconPath);
+    const pinnedShortcuts = isWindowsPlatform()
+      ? inspectPinnedShortcuts({
+          expectedAppId: identity.appId,
+          expectedHash8: identity.hash8,
+          vaultName: this.app.vault.getName(),
+          pluginDir: pluginDirPath,
+          activeIconPath,
+        })
+      : undefined;
+    const winIconCache = isWindowsPlatform() ? inspectWindowsIconCache() : undefined;
+    const obsidianVaults = inspectObsidianVaultsRegistry(identity.slug);
+    const recentEvents = readDiagnosticHistory(pluginDirPath);
+    const deepProbe: WindowsDeepProbeResult | undefined =
+      this.lastDeepProbe ??
+      (isWindowsPlatform()
+        ? {
+            status: this.deepProbeInFlight ? "running" : "not-run",
+            probedAt: "",
+            durationMs: 0,
+            iconAttrs: "",
+            iconLinkType: "",
+            taskbarGlom: "",
+            explorerStartedAt: "",
+            taskbarMods: [],
+            hwndProbeStatus: "unavailable",
+            liveWindows: [],
+          }
+        : undefined);
 
     const computedSpecHash = pureDefault ? "" : this.computeIconSpecHash();
     const savedSpecHash = this.settings.activeIconSpecHash || "";
@@ -997,6 +1140,7 @@ export default class TaskbarVaultsPlugin extends Plugin {
       iconValidIco,
       iconSizeBytes,
       iconFrameSummary,
+      iconNativeImage,
       iconSpecInSync,
       savedSpecHash,
       computedSpecHash,
@@ -1016,6 +1160,13 @@ export default class TaskbarVaultsPlugin extends Plugin {
       lastRefreshDurationMs: this.lastRefreshDurationMs,
       lastAppliedAt: this.lastAppliedAt,
       lastError: redactSensitivePaths(this.lastError),
+      syncSignals,
+      pluginDirFiles,
+      pinnedShortcuts,
+      winIconCache,
+      obsidianVaults,
+      recentEvents,
+      deepProbe,
     };
   }
 }

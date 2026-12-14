@@ -705,13 +705,88 @@ export class TaskbarVaultsSettingTab extends PluginSettingTab {
     const report = formatDiagnosticsReport(diag);
     const preEl = details.createEl("pre", { cls: "tv-diagnostics-pre", text: report });
 
-    const copyBtn = details.createEl("button", { text: t.btnCopyDiag, attr: { type: "button" } });
-    copyBtn.addEventListener("click", () => {
-      const latest = formatDiagnosticsReport(this.plugin.getDiagnostics());
-      preEl.setText(latest);
-      void navigator.clipboard.writeText(latest).then(() => {
-        new Notice(this.plugin.t().noticeDiagCopied);
+    const actionsRow = details.createDiv({ cls: "tv-diagnostics-actions" });
+    const copyBtn = actionsRow.createEl("button", {
+      cls: "mod-cta",
+      text: t.btnCopyDiag,
+      attr: { type: "button" },
+    });
+
+    const refreshReportText = () => {
+      if (!preEl.isConnected) return;
+      preEl.setText(formatDiagnosticsReport(this.plugin.getDiagnostics()));
+    };
+
+    let probeBtn: HTMLButtonElement | null = null;
+    if (isWindowsPlatform()) {
+      probeBtn = actionsRow.createEl("button", {
+        text: t.btnRunDeepProbe,
+        attr: { type: "button" },
       });
+
+      const triggerDeepProbe = async (force: boolean, notify: boolean): Promise<void> => {
+        if (probeBtn) {
+          probeBtn.disabled = true;
+          probeBtn.setText(t.btnRunningDeepProbe);
+        }
+        try {
+          await this.plugin.runDeepProbe(force);
+          refreshReportText();
+          if (notify) {
+            new Notice(this.plugin.t().noticeDeepProbeDone);
+          }
+        } finally {
+          if (probeBtn && probeBtn.isConnected) {
+            probeBtn.disabled = false;
+            probeBtn.setText(this.plugin.t().btnRunDeepProbe);
+          }
+        }
+      };
+
+      probeBtn.addEventListener("click", () => {
+        void triggerDeepProbe(true, true);
+      });
+
+      // Automatically run the read-only Windows probe once when the user expands Diagnostics
+      details.addEventListener("toggle", () => {
+        if (details.open && !this.plugin.hasDeepProbeResult()) {
+          void triggerDeepProbe(false, false);
+        }
+      });
+    }
+
+    copyBtn.addEventListener("click", () => {
+      void (async () => {
+        copyBtn.disabled = true;
+        copyBtn.setText(t.btnCopyingDiag);
+        try {
+          if (isWindowsPlatform() && !this.plugin.hasDeepProbeResult()) {
+            if (probeBtn) {
+              probeBtn.disabled = true;
+              probeBtn.setText(t.btnRunningDeepProbe);
+            }
+            await this.plugin.runDeepProbe(false);
+          }
+          const latest = formatDiagnosticsReport(this.plugin.getDiagnostics());
+          if (preEl.isConnected) {
+            preEl.setText(latest);
+          }
+          await navigator.clipboard.writeText(latest);
+          new Notice(this.plugin.t().noticeDiagCopied);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          new Notice(this.plugin.t().noticeError(msg));
+        } finally {
+          if (copyBtn.isConnected) {
+            copyBtn.disabled = false;
+            copyBtn.setText(this.plugin.t().btnCopyDiag);
+          }
+          if (probeBtn && probeBtn.isConnected) {
+            probeBtn.disabled = false;
+            probeBtn.setText(this.plugin.t().btnRunDeepProbe);
+          }
+        }
+      })();
     });
   }
 }

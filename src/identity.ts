@@ -282,6 +282,20 @@ export function describeVaultPathTraits(vaultPath: string): string {
   return traits.join(", ");
 }
 
+function formatCompactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0B";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+  return `${bytes}B`;
+}
+
+function formatCompactTimestamp(iso: string): string {
+  if (!iso) return "none";
+  // "2026-12-12T08:11:22.123Z" -> "2026-12-12 08:11:22Z"
+  const match = iso.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/);
+  return match ? `${match[1]} ${match[2]}Z` : iso;
+}
+
 /**
  * Formats a privacy-safe, high-signal diagnostic report suitable for pasting directly
  * into public GitHub issues.
@@ -294,10 +308,23 @@ export function formatDiagnosticsReport(diag: TaskbarDiagnostics): string {
         ? `custom-image (fit=${diag.customImageFit}, sourceExt=${diag.customIconExt})`
         : "auto-badge (full)";
 
-  const icoMeta =
-    diag.iconValidIco === null
-      ? `exists=${diag.iconExists}`
-      : `exists=${diag.iconExists}, validIco=${diag.iconValidIco}, bytes=${diag.iconSizeBytes}${diag.iconFrameSummary ? `, frames=${diag.iconFrameSummary}` : ""}`;
+  const icoParts: string[] = [`exists=${diag.iconExists}`];
+  if (diag.iconValidIco !== null) {
+    icoParts.push(`validIco=${diag.iconValidIco}`, `bytes=${diag.iconSizeBytes}`);
+    if (diag.iconFrameSummary) {
+      icoParts.push(`frames=${diag.iconFrameSummary}`);
+    }
+  }
+  if (diag.iconNativeImage) {
+    icoParts.push(`nativeImg=${diag.iconNativeImage}`);
+  }
+  if (diag.pluginDirFiles && diag.pluginDirFiles.iconPathLen > 0) {
+    icoParts.push(`pathLen=${diag.pluginDirFiles.iconPathLen}`);
+    if (diag.pluginDirFiles.iconRealpathDiffers) {
+      icoParts.push("realpathDiffers=true");
+    }
+  }
+  const icoMeta = icoParts.join(", ");
 
   const osSummary =
     diag.osDisplay || formatOsSummary(diag.platform, diag.osVersion, diag.osRelease);
@@ -311,6 +338,7 @@ export function formatDiagnosticsReport(diag: TaskbarDiagnostics): string {
     `AppID Pattern: ${diag.appIdRedacted} (len=${diag.appIdLength}, rev=${diag.appIdRevision})`,
     `Relaunch:      execExists=${diag.relaunchExecExists} · commandValid=${diag.relaunchCommandValid} · displayName=${diag.displayNameMode}`,
     `Vault Path:    ${diag.vaultPathTraits}`,
+    `Sync Signals:  ${diag.syncSignals && diag.syncSignals.length > 0 ? diag.syncSignals.join(", ") : "none"}`,
     `Icon Config:   ${iconModeSummary} · plan=${diag.iconPlanKind}`,
     `Icon File:     ${diag.iconFileLabel} (${icoMeta})`,
     `Icon Sync:     inSync=${diag.iconSpecInSync} (saved=${diag.savedSpecHash || "none"}, computed=${diag.computedSpecHash || "none"})`,
@@ -320,6 +348,85 @@ export function formatDiagnosticsReport(diag: TaskbarDiagnostics): string {
     `Last Applied:  ${diag.lastAppliedAt || "never"}`,
     `Last Error:    ${diag.lastError || "none"}`,
   ];
+
+  if (diag.pluginDirFiles) {
+    const icoList =
+      diag.pluginDirFiles.icoFiles.length > 0
+        ? diag.pluginDirFiles.icoFiles
+            .map((f) => `${f.name} (${formatCompactBytes(f.bytes)}, ${formatCompactTimestamp(f.mtimeIso)})`)
+            .join("; ")
+        : "none";
+    lines.push(
+      `Plugin Dir:    iconMtime=${formatCompactTimestamp(diag.pluginDirFiles.iconMtimeIso)} · dataJsonMtime=${formatCompactTimestamp(diag.pluginDirFiles.dataJsonMtimeIso)} · icoFiles=[${icoList}]`,
+    );
+  }
+
+  if (diag.obsidianVaults?.available) {
+    lines.push(
+      `Vault Reg:     total=${diag.obsidianVaults.totalVaults} · open=${diag.obsidianVaults.openVaults} · sameSlug=${diag.obsidianVaults.sameSlugCount}`,
+    );
+  }
+
+  if (diag.winIconCache?.available) {
+    lines.push(
+      `Win IconCache: dbs=${diag.winIconCache.dbCount} (${formatCompactBytes(diag.winIconCache.totalBytes)}) · newest=${formatCompactTimestamp(diag.winIconCache.newestMtimeIso)} · oldest=${formatCompactTimestamp(diag.winIconCache.oldestMtimeIso)}`,
+    );
+  }
+
+  if (diag.pinnedShortcuts) {
+    const ps = diag.pinnedShortcuts;
+    if (!ps.scanned) {
+      lines.push(`Pinned .lnk:   not-scanned${ps.scanError ? ` (${ps.scanError})` : ""}`);
+    } else {
+      lines.push(
+        `Pinned .lnk:   matched=${ps.matchedVaultLinks.length} · totalVaultLinks=${ps.totalVaultLinks} · totalObsidianLinks=${ps.totalObsidianLinks}`,
+      );
+      for (const lnk of ps.matchedVaultLinks) {
+        const extraRelaunch = lnk.relaunchIconFile ? ` · relaunchIcon=${lnk.relaunchIconFile}` : "";
+        lines.push(
+          `  - [${lnk.source}] appId=${lnk.appIdRedacted} (${lnk.appIdMatch}) · icon=${lnk.iconFile}[${lnk.iconIndex}] (exists=${String(lnk.iconExists)}, inPluginDir=${lnk.iconInPluginDir}, matchesActive=${lnk.matchesActiveIcon}, len=${lnk.iconPathLen})${extraRelaunch} · mtime=${formatCompactTimestamp(lnk.mtimeIso)}`,
+        );
+      }
+    }
+  }
+
+  if (diag.deepProbe) {
+    const dp = diag.deepProbe;
+    if (dp.status === "ok") {
+      const mods = dp.taskbarMods.length > 0 ? dp.taskbarMods.join(",") : "none";
+      lines.push(
+        `Win DeepProbe: ok (${dp.durationMs}ms) · iconAttrs=${dp.iconAttrs} · linkType=${dp.iconLinkType} · glom=(${dp.taskbarGlom}) · mods=${mods} · explorerStart=${formatCompactTimestamp(dp.explorerStartedAt)}`,
+      );
+      if (dp.hwndProbeStatus !== "ok") {
+        lines.push(
+          `Live HWNDs:    ${dp.hwndProbeStatus}${dp.hwndProbeError ? ` (${dp.hwndProbeError})` : ""}`,
+        );
+      } else {
+        lines.push(`Live HWNDs:    count=${dp.liveWindows.length}`);
+        for (const w of dp.liveWindows) {
+          lines.push(
+            `  - [${w.isCurrentPid ? "this-pid" : "other-pid"}] props=${w.propCount} · appId=${w.appIdRedacted} (${w.appIdMatch}) · relaunchIcon=${w.relaunchIconFile} (matchesActive=${w.relaunchIconMatchesActive}) · cmd=${w.hasRelaunchCmd} · name=${w.hasDisplayName} · hIconS=${w.hIconSmall} · hIconB=${w.hIconBig}`,
+          );
+        }
+      }
+    } else if (dp.status === "error") {
+      lines.push(`Win DeepProbe: error (${dp.durationMs}ms) · ${dp.error || "unknown"}`);
+    } else {
+      lines.push(`Win DeepProbe: ${dp.status}`);
+    }
+  }
+
+  if (diag.recentEvents && diag.recentEvents.length > 0) {
+    lines.push(`Recent Events: (${diag.recentEvents.length} persisted)`);
+    for (const ev of diag.recentEvents) {
+      const meta = [ev.ver ? `v${ev.ver}` : "", ev.obs ? `obs=${ev.obs}` : "", ev.osBuild ? `win=${ev.osBuild}` : ""]
+        .filter(Boolean)
+        .join(" ");
+      lines.push(
+        `  - ${formatCompactTimestamp(ev.ts)} [${ev.event}]${meta ? ` (${meta})` : ""}${ev.detail ? ` ${ev.detail}` : ""}`,
+      );
+    }
+  }
 
   return lines.join("\n");
 }

@@ -4,6 +4,15 @@ All notable changes to **Taskbar Vaults** will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-14
+
+### Added
+- **Actionable Windows taskbar diagnostics (#3):** Expanded the privacy-safe **Diagnostics** report so blank or missing pinned-icon issues can be diagnosed in a single paste without exposing local paths, usernames, vault names, or custom filenames:
+  - Pure TypeScript MS-SHLLINK (`.lnk`) parser inspecting both `User Pinned\TaskBar` and `User Pinned\ImplicitAppShortcuts` for AppID drift (`exact`, `stale-icon-hash`, `stale-rev`), broken `.ico` links, and duplicate stale shortcuts.
+  - Persistent cross-restart event history (`diag-history.json`, capped at 20 redacted entries) tracking startups, icon rebuild reasons, old `.ico` cleanup/locks, cache resets, and errors across Windows/Obsidian restarts.
+  - Plugin directory & environment inspection: active `.ico` path length, symlink/realpath check, PNG/BMP frame breakdown, Electron `nativeImage` decode check, `data.json` vs. `.ico` timestamps, sync environment signals (Obsidian Sync, OneDrive, Git, Syncthing, etc.), Windows Explorer `iconcache_*.db` summary, and vault registry counts.
+  - On-demand read-only **Windows deep check** (automatically collected when expanding Diagnostics or clicking **Copy diagnostics**): checks `.ico` NTFS attributes (e.g., cloud placeholder `Offline` / `RecallOnDataAccess`), taskbar grouping settings, Explorer start time, known taskbar customization utilities (fixed allowlist), and live HWND `SHGetPropertyStoreForWindow` + `WM_GETICON` read-back.
+
 ## [1.1.0] - 2026-12-10
 
 ### Added

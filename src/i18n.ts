@@ -89,7 +89,11 @@ export interface Messages {
   diagSummary: string;
   diagPrivacyNote: string;
   btnCopyDiag: string;
+  btnCopyingDiag: string;
+  btnRunDeepProbe: string;
+  btnRunningDeepProbe: string;
   noticeDiagCopied: string;
+  noticeDeepProbeDone: string;
 
   // Commands & notices
   cmdReapply: string;
@@ -235,7 +239,11 @@ const EN_MESSAGES: Messages = {
   diagSummary: "Diagnostics (privacy-safe)",
   diagPrivacyNote: "Local file paths, usernames, and vault names are omitted—safe to paste directly into GitHub issues.",
   btnCopyDiag: "Copy diagnostics",
+  btnCopyingDiag: "Collecting...",
+  btnRunDeepProbe: "Re-run Windows check",
+  btnRunningDeepProbe: "Checking...",
   noticeDiagCopied: "Diagnostics copied to clipboard.",
+  noticeDeepProbeDone: "Windows deep check updated.",
 
   cmdReapply: "Re-apply taskbar identity",
   cmdPickIcon: "Pick custom taskbar icon",
@@ -333,7 +341,11 @@ const ZH_HANS_MESSAGES: Messages = {
   diagSummary: "诊断信息（已脱敏）",
   diagPrivacyNote: "已省略本机路径、用户名和仓库名称，可直接安全粘贴到 GitHub Issue。",
   btnCopyDiag: "复制诊断信息",
+  btnCopyingDiag: "采集中…",
+  btnRunDeepProbe: "重新执行 Windows 深度检查",
+  btnRunningDeepProbe: "检查中…",
   noticeDiagCopied: "已复制诊断信息到剪贴板。",
+  noticeDeepProbeDone: "Windows 深度检查已更新。",
 
   cmdReapply: "重新应用任务栏分组与图标",
   cmdPickIcon: "选择自定义任务栏图标",
@@ -431,7 +443,11 @@ const ZH_HANT_MESSAGES: Messages = {
   diagSummary: "診斷資訊（已脫敏）",
   diagPrivacyNote: "已省略本機路徑、使用者名稱與 Vault 名稱，可直接安全貼上 GitHub Issue。",
   btnCopyDiag: "複製診斷資訊",
+  btnCopyingDiag: "採集中…",
+  btnRunDeepProbe: "重新執行 Windows 深度檢查",
+  btnRunningDeepProbe: "檢查中…",
   noticeDiagCopied: "已複製診斷資訊到剪貼簿。",
+  noticeDeepProbeDone: "Windows 深度檢查已更新。",
 
   cmdReapply: "重新套用工作列分組與圖示",
   cmdPickIcon: "選擇自訂工作列圖示",

@@ -78,6 +78,101 @@ export interface VaultIdentity {
   slug: string;
 }
 
+export interface PinnedShortcutDiag {
+  source: "TaskBar" | "Implicit";
+  appIdRedacted: string;
+  appIdMatch:
+    | "exact"
+    | "stale-icon-hash"
+    | "stale-rev"
+    | "other-suffix"
+    | "different-vault"
+    | "default-obsidian"
+    | "unset";
+  iconFile: string;
+  iconIndex: number;
+  iconExists: boolean | null;
+  iconInPluginDir: boolean;
+  matchesActiveIcon: boolean;
+  iconPathLen: number;
+  relaunchIconFile: string;
+  mtimeIso: string;
+}
+
+export interface PinnedShortcutsSummary {
+  scanned: boolean;
+  totalObsidianLinks: number;
+  totalVaultLinks: number;
+  matchedVaultLinks: PinnedShortcutDiag[];
+  scanError?: string;
+}
+
+export interface PluginDirIcoEntry {
+  name: string;
+  bytes: number;
+  mtimeIso: string;
+}
+
+export interface PluginDirFilesDiag {
+  iconPathLen: number;
+  iconRealpathDiffers: boolean;
+  iconMtimeIso: string;
+  dataJsonMtimeIso: string;
+  icoFiles: PluginDirIcoEntry[];
+}
+
+export interface WinIconCacheDiag {
+  available: boolean;
+  dbCount: number;
+  totalBytes: number;
+  newestMtimeIso: string;
+  oldestMtimeIso: string;
+}
+
+export interface ObsidianVaultsSummary {
+  available: boolean;
+  totalVaults: number;
+  openVaults: number;
+  sameSlugCount: number;
+}
+
+export interface DiagHistoryEntry {
+  ts: string;
+  event: string;
+  ver: string;
+  obs: string;
+  osBuild: string;
+  detail: string;
+}
+
+export interface LiveWindowProbeEntry {
+  isCurrentPid: boolean;
+  propCount: number;
+  appIdRedacted: string;
+  appIdMatch: "exact" | "same-vault-stale" | "other-vault" | "default-obsidian" | "unset" | "other";
+  relaunchIconFile: string;
+  relaunchIconMatchesActive: boolean;
+  hasRelaunchCmd: boolean;
+  hasDisplayName: boolean;
+  hIconSmall: "ok" | "null" | "unknown";
+  hIconBig: "ok" | "null" | "unknown";
+}
+
+export interface WindowsDeepProbeResult {
+  status: "not-run" | "running" | "ok" | "error" | "unsupported";
+  probedAt: string;
+  durationMs: number;
+  iconAttrs: string;
+  iconLinkType: string;
+  taskbarGlom: string;
+  explorerStartedAt: string;
+  taskbarMods: string[];
+  hwndProbeStatus: "ok" | "unavailable" | "error";
+  hwndProbeError?: string;
+  liveWindows: LiveWindowProbeEntry[];
+  error?: string;
+}
+
 export interface TaskbarDiagnostics {
   pluginVersion: string;
   minAppVersion: string;
@@ -115,6 +210,7 @@ export interface TaskbarDiagnostics {
   iconValidIco: boolean | null;
   iconSizeBytes: number;
   iconFrameSummary: string;
+  iconNativeImage: string;
   iconSpecInSync: boolean;
   savedSpecHash: string;
   computedSpecHash: string;
@@ -134,4 +230,11 @@ export interface TaskbarDiagnostics {
   lastRefreshDurationMs: number;
   lastAppliedAt: string;
   lastError: string;
+  syncSignals?: string[];
+  pluginDirFiles?: PluginDirFilesDiag;
+  pinnedShortcuts?: PinnedShortcutsSummary;
+  winIconCache?: WinIconCacheDiag;
+  obsidianVaults?: ObsidianVaultsSummary;
+  recentEvents?: DiagHistoryEntry[];
+  deepProbe?: WindowsDeepProbeResult;
 }

@@ -401,6 +401,8 @@
 .tv-diagnostics-pre {
   margin: 10px 0;
   padding: 10px;
+  max-height: 320px;
+  overflow: auto;
   border-radius: var(--radius-s);
   background: var(--background-primary);
   font-family: var(--font-monospace);
@@ -409,6 +411,13 @@
   white-space: pre-wrap;
   word-break: break-all;
   user-select: text;
+}
+
+.tv-diagnostics-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .tv-hue-setting .setting-item-info {

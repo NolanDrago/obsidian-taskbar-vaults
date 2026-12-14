@@ -1,6 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  appendDiagnosticEvent,
+  detectSyncSignals,
+  inspectObsidianVaultsRegistry,
+  inspectPinnedShortcuts,
+  inspectPluginDirFiles,
+  inspectWindowsIconCache,
+  parseWindowsLnkBuffer,
+  readDiagnosticHistory,
+  redactAnyObsidianAppId,
+  redactIconFilenameForDiagnostics,
+} from "../src/diagnostics.ts";
 import {
   buildAsciiSlug,
   buildIconCacheSuffix,
@@ -372,6 +386,7 @@ test("diagnostics redaction strips vault names, local paths, and usernames", () 
     iconValidIco: true,
     iconSizeBytes: 24000,
     iconFrameSummary: "7 (16..256px)",
+    iconNativeImage: "ok (256x256)",
     iconSpecInSync: true,
     savedSpecHash: "a1b2c3d4e5f6",
     computedSpecHash: "a1b2c3d4e5f6",
@@ -414,4 +429,350 @@ test("package.json, manifest.json, and versions.json stay in sync", () => {
 
   assert.equal(pkg.version, manifest.version);
   assert.equal(versions[manifest.version], manifest.minAppVersion);
+});
+
+function buildSyntheticWindowsLnk({
+  appId = "",
+  relaunchIcon = "",
+  relaunchCmd = "",
+  args = "",
+  iconLocation = "",
+  iconIndex = 0,
+}) {
+  const chunks = [];
+  const header = Buffer.alloc(76);
+  header.writeUInt32LE(0x4c, 0);
+  let flags = 0x80; // IsUnicode
+  if (args) flags |= 0x20;
+  if (iconLocation) flags |= 0x40;
+  header.writeUInt32LE(flags, 0x14);
+  header.writeInt32LE(iconIndex, 0x38);
+  chunks.push(header);
+
+  const pushCountedUtf16 = (str) => {
+    const body = Buffer.from(str, "utf16le");
+    const lenBuf = Buffer.alloc(2);
+    lenBuf.writeUInt16LE(str.length, 0);
+    chunks.push(lenBuf, body);
+  };
+  if (args) pushCountedUtf16(args);
+  if (iconLocation) pushCountedUtf16(iconLocation);
+
+  const propEntries = [];
+  const pushProp = (pid, val) => {
+    if (!val) return;
+    const text = Buffer.from(val + "\0", "utf16le");
+    const padLen = (4 - (text.length % 4)) % 4;
+    const total = 4 + 4 + 1 + 2 + 2 + 4 + text.length + padLen;
+    const buf = Buffer.alloc(total);
+    buf.writeUInt32LE(total, 0);
+    buf.writeUInt32LE(pid, 4);
+    buf.writeUInt8(0, 8);
+    buf.writeUInt16LE(31, 9); // VT_LPWSTR
+    buf.writeUInt16LE(0, 11);
+    buf.writeUInt32LE(val.length + 1, 13);
+    text.copy(buf, 17);
+    propEntries.push(buf);
+  };
+
+  pushProp(5, appId);
+  pushProp(3, relaunchIcon);
+  pushProp(2, relaunchCmd);
+
+  if (propEntries.length > 0) {
+    const propsPayload = Buffer.concat([...propEntries, Buffer.alloc(4)]);
+    const storageSize = 24 + propsPayload.length;
+    const storageHeader = Buffer.alloc(24);
+    storageHeader.writeUInt32LE(storageSize, 0);
+    storageHeader.writeUInt32LE(0x53505331, 4); // "1SPS"
+    const fmtid = Buffer.from([
+      0x55, 0x28, 0x4c, 0x9f, 0x79, 0x9f, 0x39, 0x4b,
+      0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3,
+    ]);
+    fmtid.copy(storageHeader, 8);
+
+    const propStoreBody = Buffer.concat([storageHeader, propsPayload, Buffer.alloc(4)]);
+    const blockHeader = Buffer.alloc(8);
+    blockHeader.writeUInt32LE(8 + propStoreBody.length, 0);
+    blockHeader.writeUInt32LE(0xa0000009, 4); // PropertyStoreDataBlock
+    chunks.push(blockHeader, propStoreBody);
+  }
+
+  chunks.push(Buffer.alloc(4)); // TerminalBlock
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+test("parseWindowsLnkBuffer extracts AppUserModelID, icon location, and arguments from MS-SHLLINK", () => {
+  const lnk = buildSyntheticWindowsLnk({
+    appId: "obsidian.vault.secret-diary-11223344.ideadbeef.r1",
+    relaunchIcon: "C:\\Users\\Alice\\Diary\\.obsidian\\plugins\\taskbar-vaults\\vault-icon-deadbeef.ico,0",
+    relaunchCmd: '"C:\\Obsidian\\Obsidian.exe" "obsidian://open?vault=Secret%20Diary"',
+    args: '"obsidian://open?vault=Secret%20Diary"',
+    iconLocation: "C:\\Users\\Alice\\Diary\\.obsidian\\plugins\\taskbar-vaults\\vault-icon-deadbeef.ico",
+    iconIndex: 0,
+  });
+
+  const parsed = parseWindowsLnkBuffer(lnk);
+  assert.ok(parsed);
+  assert.equal(parsed.appId, "obsidian.vault.secret-diary-11223344.ideadbeef.r1");
+  assert.ok(parsed.iconLocation.endsWith("vault-icon-deadbeef.ico"));
+  assert.equal(parsed.iconIndex, 0);
+  assert.ok(parsed.argumentsText.includes("obsidian://open?vault=Secret%20Diary"));
+
+  assert.equal(parseWindowsLnkBuffer(new Uint8Array([1, 2, 3])), null);
+  assert.equal(
+    redactAnyObsidianAppId("obsidian.vault.secret-diary-11223344.ideadbeef.r1"),
+    "obsidian.vault.<vault>-11223344.ideadbeef.r1",
+  );
+  assert.equal(redactAnyObsidianAppId("obsidian"), "obsidian");
+  assert.equal(redactAnyObsidianAppId("Microsoft.Windows.Explorer"), "<other-app>");
+
+  assert.equal(redactIconFilenameForDiagnostics("C:\\Obsidian\\Obsidian.exe,0"), "Obsidian.exe");
+  assert.equal(
+    redactIconFilenameForDiagnostics("C:\\Vault\\.obsidian\\plugins\\taskbar-vaults\\vault-icon-deadbeef.ico"),
+    "vault-icon-deadbeef.ico",
+  );
+  assert.equal(
+    redactIconFilenameForDiagnostics("C:\\Users\\Alice\\Icons\\01_temp_hourglass.ico"),
+    "<external>.ico",
+  );
+  assert.equal(redactIconFilenameForDiagnostics(""), "<unset>");
+});
+
+test("diagnostics collectors inspect pinned shortcuts, plugin dir, sync signals, icon cache, and history safely", () => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "tv-diag-test-"));
+  try {
+    const vaultDir = path.join(tmpRoot, "OneDrive", "Secret Vault");
+    const pluginDir = path.join(vaultDir, ".obsidian", "plugins", "taskbar-vaults");
+    mkdirSync(pluginDir, { recursive: true });
+    mkdirSync(path.join(vaultDir, ".git"), { recursive: true });
+    writeFileSync(path.join(vaultDir, ".obsidian", "core-plugins.json"), JSON.stringify({ sync: true }));
+
+    const activeIconPath = path.join(pluginDir, "vault-icon-2222bbbb.ico");
+    writeFileSync(activeIconPath, Buffer.from([0, 0, 1, 0, 1, 0]));
+    writeFileSync(path.join(pluginDir, "data.json"), "{}");
+
+    const pinnedRoot = path.join(tmpRoot, "User Pinned");
+    const taskBarDir = path.join(pinnedRoot, "TaskBar");
+    const implicitSub = path.join(pinnedRoot, "ImplicitAppShortcuts", "aabbccdd");
+    mkdirSync(taskBarDir, { recursive: true });
+    mkdirSync(implicitSub, { recursive: true });
+
+    // Stale pinned shortcut pointing to deleted old .ico
+    writeFileSync(
+      path.join(implicitSub, "Secret Vault.lnk"),
+      buildSyntheticWindowsLnk({
+        appId: "obsidian.vault.secret-vault-1234abcd.i1111aaaa",
+        iconLocation: path.join(pluginDir, "vault-icon-1111aaaa.ico"),
+        args: '"obsidian://open?vault=Secret%20Vault"',
+      }),
+    );
+
+    // Exact match pinned shortcut
+    writeFileSync(
+      path.join(taskBarDir, "Secret Vault.lnk"),
+      buildSyntheticWindowsLnk({
+        appId: "obsidian.vault.secret-vault-1234abcd.i2222bbbb",
+        iconLocation: activeIconPath,
+        args: '"obsidian://open?vault=Secret%20Vault"',
+      }),
+    );
+
+    // Another vault's shortcut (should count in totals but not match this vault)
+    writeFileSync(
+      path.join(taskBarDir, "Other.lnk"),
+      buildSyntheticWindowsLnk({
+        appId: "obsidian.vault.other-9999eeee.i3333cccc",
+        iconLocation: "C:\\Other\\vault-icon-3333cccc.ico",
+      }),
+    );
+
+    const pinned = inspectPinnedShortcuts({
+      expectedAppId: "obsidian.vault.secret-vault-1234abcd.i2222bbbb",
+      expectedHash8: "1234abcd",
+      vaultName: "Secret Vault",
+      pluginDir,
+      activeIconPath,
+      userPinnedDir: pinnedRoot,
+    });
+
+    assert.equal(pinned.scanned, true);
+    assert.equal(pinned.totalObsidianLinks, 3);
+    assert.equal(pinned.totalVaultLinks, 3);
+    assert.equal(pinned.matchedVaultLinks.length, 2);
+
+    const stale = pinned.matchedVaultLinks.find((x) => x.source === "Implicit");
+    const exact = pinned.matchedVaultLinks.find((x) => x.source === "TaskBar");
+    assert.ok(stale);
+    assert.ok(exact);
+    assert.equal(stale.appIdMatch, "stale-icon-hash");
+    assert.equal(stale.iconExists, false);
+    assert.equal(stale.matchesActiveIcon, false);
+    assert.ok(!stale.appIdRedacted.includes("secret"));
+
+    assert.equal(exact.appIdMatch, "exact");
+    assert.equal(exact.iconExists, true);
+    assert.equal(exact.matchesActiveIcon, true);
+
+    const dirFiles = inspectPluginDirFiles(pluginDir, activeIconPath);
+    assert.equal(dirFiles.icoFiles.length, 1);
+    assert.equal(dirFiles.icoFiles[0].name, "vault-icon-2222bbbb.ico");
+    assert.ok(dirFiles.iconPathLen === activeIconPath.length);
+    assert.ok(dirFiles.dataJsonMtimeIso.length > 0);
+
+    const signals = detectSyncSignals(vaultDir, ".obsidian");
+    assert.ok(signals.includes("onedrive"));
+    assert.ok(signals.includes("obsidian-sync"));
+    assert.ok(signals.includes("git"));
+
+    const cacheDir = path.join(tmpRoot, "ExplorerCache");
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(path.join(cacheDir, "iconcache_32.db"), Buffer.alloc(2048));
+    writeFileSync(path.join(cacheDir, "iconcache_48.db"), Buffer.alloc(4096));
+    writeFileSync(path.join(cacheDir, "thumbcache_32.db"), Buffer.alloc(1024));
+    const cacheDiag = inspectWindowsIconCache(cacheDir);
+    assert.equal(cacheDiag.available, true);
+    assert.equal(cacheDiag.dbCount, 2);
+    assert.equal(cacheDiag.totalBytes, 6144);
+
+    const obsCfgPath = path.join(tmpRoot, "obsidian.json");
+    writeFileSync(
+      obsCfgPath,
+      JSON.stringify({
+        vaults: {
+          a: { path: "C:\\Vaults\\Secret Vault", open: true },
+          b: { path: "D:\\Backup\\Secret Vault", open: false },
+          c: { path: "C:\\Vaults\\Work", open: true },
+        },
+      }),
+    );
+    const vaultsReg = inspectObsidianVaultsRegistry("secret-vault", obsCfgPath);
+    assert.equal(vaultsReg.available, true);
+    assert.equal(vaultsReg.totalVaults, 3);
+    assert.equal(vaultsReg.openVaults, 2);
+    assert.equal(vaultsReg.sameSlugCount, 2);
+
+    // Ring buffer caps at 20 and redacts local paths in detail strings
+    for (let i = 0; i < 25; i++) {
+      appendDiagnosticEvent(pluginDir, {
+        ts: `2026-12-12T00:00:${String(i).padStart(2, "0")}.000Z`,
+        event: i === 24 ? "error" : "boot",
+        ver: "1.1.0",
+        obs: "1.15.1",
+        osBuild: "26200",
+        detail: i === 24 ? "Failed at C:\\Users\\Alice\\Secret Vault\\icon.ico" : `run=${i}`,
+      });
+    }
+    const history = readDiagnosticHistory(pluginDir);
+    assert.equal(history.length, 20);
+    assert.equal(history[0].detail, "run=5");
+    assert.ok(!history[19].detail.includes("Alice"));
+    assert.ok(history[19].detail.includes("<path>"));
+
+    // Full formatted report contains all new sections and leaks zero PII
+    const report = formatDiagnosticsReport({
+      pluginVersion: "1.1.0",
+      minAppVersion: "1.4.0",
+      obsidianVersion: "1.15.1",
+      electronVersion: "35.0.0",
+      chromiumVersion: "134.0.0.0",
+      platform: "win32",
+      arch: "x64",
+      osRelease: "10.0.26200",
+      osVersion: "Windows 11 Home",
+      osDisplay: "Windows 11 Home (25H2, build 10.0.26200)",
+      dpiScalePercent: 125,
+      supported: true,
+      enabled: true,
+      applied: true,
+      applyToPopouts: true,
+      appliedWindowCount: 1,
+      detectedWindowCount: 1,
+      windowHandleSource: "electronWindow",
+      hasSetIcon: true,
+      lastApplyMode: "direct",
+      appIdRedacted: "obsidian.vault.<vault>-1234abcd.i2222bbbb",
+      appIdLength: 42,
+      appIdRevision: 0,
+      displayNameMode: "default",
+      relaunchExecExists: true,
+      relaunchCommandValid: true,
+      vaultPathTraits: "local, ascii, spaces, onedrive, len=45",
+      iconMode: "auto-badge",
+      obsidianOverlay: "none",
+      obsidianHueRotate: 0,
+      iconPlanKind: "auto-badge",
+      iconFileLabel: "vault-icon-2222bbbb.ico",
+      iconExists: true,
+      iconValidIco: true,
+      iconSizeBytes: 12345,
+      iconFrameSummary: "7 (16..256px, png=7)",
+      iconNativeImage: "ok (256x256)",
+      iconSpecInSync: true,
+      savedSpecHash: "a1b2c3d4e5f6",
+      computedSpecHash: "a1b2c3d4e5f6",
+      badgeTextSource: "auto",
+      badgeConfiguredLen: 0,
+      badgeEffectiveLen: 2,
+      badgeShape: "rounded",
+      badgeBgColor: "#6c47ff",
+      badgeFgColor: "#ffffff",
+      customIconExt: "none",
+      customImageFit: "contain",
+      baseIconSource: "untested",
+      refreshCount: 2,
+      lastTrigger: "layout-ready",
+      isApplying: false,
+      hasPendingRefresh: false,
+      lastRefreshDurationMs: 12,
+      lastAppliedAt: "2026-12-12T00:00:24.000Z",
+      lastError: "",
+      syncSignals: signals,
+      pluginDirFiles: dirFiles,
+      pinnedShortcuts: pinned,
+      winIconCache: cacheDiag,
+      obsidianVaults: vaultsReg,
+      recentEvents: history,
+      deepProbe: {
+        status: "ok",
+        probedAt: "2026-12-12T00:01:00.000Z",
+        durationMs: 420,
+        iconAttrs: "Archive, RecallOnDataAccess",
+        iconLinkType: "none",
+        taskbarGlom: "main=0,mm=0,align=1",
+        explorerStartedAt: "2026-12-12T00:00:00.000Z",
+        taskbarMods: ["Windhawk"],
+        hwndProbeStatus: "ok",
+        liveWindows: [
+          {
+            isCurrentPid: true,
+            propCount: 4,
+            appIdRedacted: "obsidian.vault.<vault>-1234abcd.i2222bbbb",
+            appIdMatch: "exact",
+            relaunchIconFile: "vault-icon-2222bbbb.ico",
+            relaunchIconMatchesActive: true,
+            hasRelaunchCmd: true,
+            hasDisplayName: true,
+            hIconSmall: "ok",
+            hIconBig: "ok",
+          },
+        ],
+      },
+    });
+
+    assert.ok(!report.includes("Alice"));
+    assert.ok(!report.includes("Secret"));
+    assert.ok(!report.includes("C:\\"));
+    assert.ok(report.includes("Sync Signals:  onedrive, obsidian-sync, git"));
+    assert.ok(report.includes("Pinned .lnk:   matched=2 · totalVaultLinks=3 · totalObsidianLinks=3"));
+    assert.ok(report.includes("stale-icon-hash"));
+    assert.ok(report.includes("Win IconCache: dbs=2 (6.0KB)"));
+    assert.ok(report.includes("Vault Reg:     total=3 · open=2 · sameSlug=2"));
+    assert.ok(report.includes("iconAttrs=Archive, RecallOnDataAccess"));
+    assert.ok(report.includes("mods=Windhawk"));
+    assert.ok(report.includes("Live HWNDs:    count=1"));
+    assert.ok(report.includes("Recent Events: (20 persisted)"));
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
